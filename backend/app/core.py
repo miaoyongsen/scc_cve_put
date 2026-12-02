@@ -640,6 +640,9 @@ app.include_router(mail_router)
 from .vulnerability_management import router as vulnerability_management_router
 app.include_router(vulnerability_management_router)
 
+from .audit_assets import router as audit_assets_router
+app.include_router(audit_assets_router)
+
 from .waf_block import router as waf_router
 app.include_router(waf_router)
 
