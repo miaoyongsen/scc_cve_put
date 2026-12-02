@@ -26,13 +26,16 @@
         <div class="header-actions">
           <n-input v-model:value="search" clearable placeholder="Search Finding / Project / Asset" style="width:290px" @keyup.enter="applyFilters"/>
           <n-button class="export-button" :loading="exporting" @click="exportRows">Export</n-button>
-          <n-button :loading="downloading" @click="downloadTemplate">模板导出</n-button>
-          <n-button :loading="importing" @click="chooseImport">批量导入</n-button>
-          <n-button type="primary" @click="startCreate">新增漏洞</n-button>
-          <input ref="importInput" type="file" accept=".xls,.xlsx,.xlsm,.csv,.tsv,.ods" hidden @change="onImportFile"/>
         </div>
       </div>
-      <n-data-table class="vuln-table" :columns="columns" :data="items" :loading="loading" :row-key="r=>r.id" :pagination="false" :scroll-x="1910" :single-line="false"/>
+      <div class="ey-extra-actions">
+        <span class="ey-extra-caption">SCC 管理操作</span>
+        <n-button size="small" :loading="downloading" @click="downloadTemplate">模板导出</n-button>
+        <n-button size="small" :loading="importing" @click="chooseImport">批量导入</n-button>
+        <n-button size="small" type="primary" @click="startCreate">新增漏洞</n-button>
+        <input ref="importInput" type="file" accept=".xls,.xlsx,.xlsm,.csv,.tsv,.ods" hidden @change="onImportFile"/>
+      </div>
+      <n-data-table class="vuln-table" :columns="columns" :data="items" :loading="loading" :row-key="r=>r.id" :pagination="false" :scroll-x="2080" :single-line="false"/>
       <div class="pager"><span>共 {{total}} 条</span><n-pagination :page="page" :page-size="20" :item-count="total" @update:page="changePage"/></div>
     </section>
     <n-modal v-model:show="importResultVisible" preset="card" title="批量导入结果" style="width:min(720px,95vw)"><n-alert :type="importResult.failed ? 'warning' : 'success'">成功：{{importResult.imported}} 条；失败：{{importResult.failed}} 条。{{importResult.failed ? '存在错误，本次未写入任何漏洞。' : '已完成导入。'}}</n-alert><n-data-table v-if="importResult.errors?.length" style="margin-top:16px" :columns="importErrorColumns" :data="importResult.errors" :pagination="{pageSize:10}"/></n-modal>
@@ -62,7 +65,7 @@
           <section class="finding-section">
             <h3>Risk and Status</h3>
             <div class="detail-grid">
-              <div class="detail-field"><span>Latest Severity</span><p>{{viewRecord.severity||'—'}}</p></div>
+              <div class="detail-field"><span>Latest Severity</span><p>{{severityDisplay[viewRecord.severity]||viewRecord.severity||'—'}}</p></div>
               <div class="detail-field"><span>Status (EY)</span><p>{{viewRecord.source_status||'—'}}</p></div>
               <div class="detail-field"><span>Aging Day</span><p>{{viewRecord.aging_days??'—'}}</p></div>
               <div class="detail-field"><span>是否修复</span><p>{{viewRecord.status||'—'}}</p></div>
@@ -157,7 +160,7 @@ const severityStats=computed(()=>[
  {key:"低危",label:"Low",value:Number(overview.value.severities?.["低危"]||0),color:"low"},
  {key:"严重",label:"Critical",value:Number(overview.value.severities?.["严重"]||0),color:"critical"},
  {key:"未知",label:"Unknown",value:Number(overview.value.severities?.["未知"]||0),color:"unknown"}
-])
+].filter(stat=>stat.key!=="严重"&&stat.key!=="未知"||stat.value>0))
 const stats=[{key:"total",label:"全部漏洞",filter:null},{key:"待分配",label:"待分配",filter:"待分配"},{key:"修复中",label:"修复中",filter:"修复中"},{key:"已修复",label:"已修复",filter:"已修复"},{key:"复测不通过",label:"复测不通过",filter:"复测不通过"}]
 const importInput=ref(null),importing=ref(false),downloading=ref(false),importResultVisible=ref(false),importResult=ref({imported:0,failed:0,errors:[]})
 const importErrorColumns=[{title:"Excel行号",key:"row",width:110},{title:"错误原因",key:"reason"}]
@@ -172,19 +175,21 @@ const severityOptions=['严重','高危','中危','低危','未知'].map(v=>({la
 const statusOptions=['未修复','修复中','已修复','不适用'].map(v=>({label:v,value:v}))
 const workflowOptions=['待分配','修复中','已修复','复测不通过','风险接受'].map(v=>({label:v,value:v}))
 const eyStatusOptions=['Open','Closed','Accepted'].map(v=>({label:v,value:v}))
+const severityDisplay={'严重':'Critical','高危':'High','中危':'Medium','低危':'Low','未知':'Unknown'}
 const columns=[
- {title:'Project',key:'project',width:175,render:r=>r.project||'—'},
- {title:'Entity',key:'entity',width:105,render:r=>r.entity||'—'},
- {title:'Finding Name',key:'title',minWidth:290,render:r=>h('span',{class:'finding-name'},r.title)},
+ {title:'Project',key:'project',width:150,render:r=>r.project||'—'},
+ {title:'Entity',key:'entity',width:100,render:r=>r.entity||'—'},
+ {title:'Finding Name',key:'title',minWidth:265,render:r=>h('span',{class:'finding-name'},r.title)},
  {title:'Asset Name',key:'asset_name',minWidth:225,render:r=>r.asset_name||'—'},
- {title:'DA No',key:'da_no',width:145,render:r=>r.da_no||'—'},
- {title:'Testing Type',key:'testing_type',width:160,render:r=>r.testing_type||'—'},
- {title:'Network',key:'network',width:155,render:r=>r.network||'—'},
- {title:'Latest Severity',key:'severity',width:145,render:r=>h(NTag,{size:'small',type:r.severity==='严重'?'error':r.severity==='高危'?'warning':r.severity==='低危'?'success':'default'},()=>r.severity)},
- {title:'Status',key:'source_status',width:135,render:r=>h(NTag,{size:'small',type:r.source_status==='Accepted'?'warning':r.source_status==='Closed'?'success':r.source_status==='Open'?'info':'default'},()=>r.source_status||'—')},
- {title:'Open Date',key:'open_date',width:125,render:r=>r.open_date||'—'},
- {title:'Closed Date',key:'closed_date',width:125,render:r=>r.closed_date||'—'},
- {title:'Actions',key:'actions',width:165,fixed:'right',render:r=>h(NSpace,{size:10},()=>[
+ {title:'DA No',key:'da_no',width:125,render:r=>r.da_no||'—'},
+ {title:'Testing Type',key:'testing_type',width:145,render:r=>r.testing_type||'—'},
+ {title:'Network',key:'network',width:145,render:r=>r.network||'—'},
+ {title:'Latest Severity',key:'severity',width:130,render:r=>severityDisplay[r.severity]||r.severity||'—'},
+ {title:'Open Date',key:'open_date',width:138,render:r=>formatDetailDate(r.open_date||r.created_at)},
+ {title:'Closed Date',key:'closed_date',width:138,render:r=>formatDetailDate(r.closed_date)},
+ {title:'Aging Day',key:'aging_day',width:112,render:r=>r.aging_day||'—'},
+ {title:'Status',key:'source_status',width:108,render:r=>r.source_status||'—'},
+ {title:'Actions',key:'actions',width:145,fixed:'right',render:r=>h(NSpace,{size:8,wrap:false},()=>[
     h(NButton,{type:'primary',text:true,onClick:()=>openDetails(r)},()=> '▤ View Details'),
     h(NButton,{type:'error',text:true,onClick:()=>remove(r)},()=> '删除')
  ])}
@@ -405,4 +410,5 @@ onMounted(refreshAll)
 .detail-note{white-space:pre-wrap;line-height:1.7}
 .finding-dialog-footer{display:flex;justify-content:flex-end;align-items:center;gap:12px;padding:14px 30px;border-top:1px solid #ddd;background:#fff;flex-shrink:0}
 @media(max-width:650px){.finding-dialog{width:96vw;max-height:94vh}.finding-dialog-body{padding:14px}.finding-section{padding:16px}.detail-grid{grid-template-columns:1fr}.detail-field.wide{grid-column:auto}.finding-dialog-head{font-size:20px}}
+.ey-extra-actions{display:flex;justify-content:flex-end;align-items:center;gap:8px;padding:10px 12px;background:#f9f9f9;border-left:1px solid #eee;border-right:1px solid #eee}.ey-extra-caption{font-size:12px;color:#888;margin-right:6px}
 </style>
