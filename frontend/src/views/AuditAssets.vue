@@ -1,7 +1,7 @@
 <template>
   <div class="asset-page">
     <section class="overview">
-      <h2><span class="heading-icon">▤</span> 资产概览 <small>Assets Overview</small></h2>
+      <h2><span class="heading-icon">▤</span> Assets Overview</h2>
       <div class="metrics">
         <button v-for="m in summary" :key="m.label" class="metric" :class="{active:filterStatus===m.filter}" @click="chooseFilter(m.filter)">
           <strong>{{m.value}}</strong><span>{{m.label}}</span>
@@ -10,15 +10,19 @@
     </section>
     <section class="detail-card">
       <div class="table-header">
-        <div><h2>资产明细 <small>Assets Details</small></h2></div>
+        <div><h2>Assets Details</h2></div>
         <div class="actions">
-          <n-button class="yellow-button" :loading="exporting" @click="exportFile">Export 导出</n-button>
-          <n-button @click="downloadTemplate">模板下载</n-button>
-          <n-button @click="chooseImport" :loading="importing">批量导入</n-button>
-          <n-button @click="reload">刷新</n-button>
-          <n-button type="primary" @click="openCreate">新增资产</n-button>
+          <n-button class="yellow-button" :loading="exporting" @click="exportFile">Export</n-button>
+
         </div>
         <input ref="importInput" type="file" hidden accept=".xls,.xlsx,.xlsm,.csv,.tsv,.ods" @change="importFile"/>
+      </div>
+      <div class="asset-secondary-actions">
+        <span>SCC 管理操作</span>
+        <n-button size="small" @click="downloadTemplate">模板下载</n-button>
+        <n-button size="small" @click="chooseImport" :loading="importing">批量导入</n-button>
+        <n-button size="small" @click="reload">刷新</n-button>
+        <n-button size="small" type="primary" @click="openCreate">新增资产</n-button>
       </div>
       <div class="filters">
         <n-input v-model:value="query" clearable placeholder="搜索项目、资产名称、DA No、URL" style="width:300px" @keyup.enter="search"/>
@@ -54,12 +58,19 @@ const http=axios.create({baseURL:'/api/v1/audit-assets'})
 http.interceptors.request.use(config=>{config.headers.Authorization='Bearer '+(localStorage.getItem('token')||'');return config})
 const msg=useMessage()
 const fields=[
- {key:'project',label:'Project 项目'}, {key:'asset_name',label:'AssetName 资产名称'}, {key:'entity',label:'Entity 实体'},
- {key:'da_no',label:'DA No'}, {key:'testing_type',label:'Testing Type 测试类型'},
- {key:'application_url',label:'Application URL'}, {key:'network',label:'Network 网络'},
- {key:'application_type',label:'Application Type 应用类型'}, {key:'complexity',label:'Complexity 复杂度'},
- {key:'start_date',label:'Start Date 开始日期'}, {key:'end_date',label:'End Date 结束日期'},
- {key:'test_status',label:'Test Status 测试状态'}, {key:'it_owner',label:'IT Owner'},
+ {key:'project',label:'Project'},
+ {key:'asset_name',label:'AssetName'},
+ {key:'entity',label:'Entity'},
+ {key:'da_no',label:'DA No'},
+ {key:'testing_type',label:'Testing Type'},
+ {key:'application_url',label:'Application URL'},
+ {key:'network',label:'Network'},
+ {key:'application_type',label:'Application Type'},
+ {key:'complexity',label:'Complexity'},
+ {key:'start_date',label:'Start Date'},
+ {key:'end_date',label:'End Date'},
+ {key:'test_status',label:'Test Status'},
+ {key:'it_owner',label:'IT Owner'},
  {key:'business_owner',label:'Business Owner'}
 ]
 const empty=()=>Object.fromEntries(fields.map(field=>[field.key,field.key==='test_status'?'Received':'']))
@@ -69,20 +80,22 @@ const editVisible=ref(false),editingId=ref(null),importInput=ref(null),resultVis
 const importResult=ref({imported:0,errors:[]})
 const errorColumns=[{title:'行号',key:'row',width:100},{title:'错误原因',key:'reason'}]
 const summary=computed(()=>[
- {label:'全部资产',value:Object.values(statusCounts.value).reduce((a,b)=>a+Number(b||0),0),filter:null},
+ {label:'Total',value:Object.values(statusCounts.value).reduce((a,b)=>a+Number(b||0),0),filter:null},
  ...['Received','Start','End'].map(s=>({label:s,value:statusCounts.value[s]||0,filter:s}))
 ])
 const statusOptions=computed(()=>Object.keys(statusCounts.value).map(v=>({label:v,value:v})))
 const columns=[
  ...fields.map(field=>({
-  title:field.label.split(' ')[0]==='Application'?'Application URL':field.label.split(' ')[0]==='Testing'?'Testing Type':field.label.split(' ')[0]==='Start'?'Start Date':field.label.split(' ')[0]==='End'?'End Date':field.label.split(' ')[0]==='Test'?'Test Status':field.label.split(' ')[0]==='IT'?'IT Owner':field.label.split(' ')[0]==='Business'?'Business Owner':field.label.split(' ')[0],
-  key:field.key,minWidth:field.key==='asset_name'?230:field.key==='project'?150:field.key==='application_url'?200:120,
-  render:row=>field.key==='application_url'&&/^https?:\/\//.test(row[field.key]||'')?
-   h('a',{href:row[field.key],target:'_blank',rel:'noopener noreferrer'},row[field.key]):h('span',{style:'overflow-wrap:anywhere'},row[field.key]||'—')
+   title:field.label,
+   key:field.key,
+   minWidth:field.key==='asset_name'?230:field.key==='project'?150:field.key==='application_url'?200:field.key==='business_owner'?150:120,
+   render:row=>field.key==='application_url'&&/^https?:\/\//.test(row[field.key]||'')
+     ?h('a',{href:row[field.key],target:'_blank',rel:'noopener noreferrer'},row[field.key])
+     :h('span',{style:'overflow-wrap:anywhere;white-space:pre-wrap'},row[field.key]||'—')
  })),
- {title:'操作',key:'actions',width:125,fixed:'right',render:r=>h(NSpace,{size:10},()=>[
-  h(NButton,{text:true,type:'primary',onClick:()=>openEdit(r)},()=> '编辑'),
-  h(NButton,{text:true,type:'error',onClick:()=>remove(r)},()=> '删除')
+ {title:'Actions',key:'actions',width:125,fixed:'right',render:r=>h(NSpace,{size:10},()=>[
+   h(NButton,{text:true,type:'primary',onClick:()=>openEdit(r)},()=> '编辑'),
+   h(NButton,{text:true,type:'error',onClick:()=>remove(r)},()=> '删除')
  ])}
 ]
 async function load(){loading.value=true;try{const r=await http.get('',{params:{page:page.value,size:20,q:query.value,test_status:filterStatus.value||''}});rows.value=r.data.data.list;total.value=r.data.data.total}catch(e){msg.error(e.response?.data?.detail||e.message)}finally{loading.value=false}}
@@ -122,4 +135,5 @@ onMounted(reload)
 .pager{display:flex;justify-content:flex-end;margin-top:18px}
 @media(max-width:960px){.asset-page{padding:13px}.overview,.detail-card{padding:14px}.metrics{gap:12px}.metric strong{font-size:39px}}
 @media(max-width:540px){.metrics{grid-template-columns:repeat(2,minmax(110px,1fr))}}
+.asset-secondary-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;padding:9px 12px;background:#f9f9f9}.asset-secondary-actions span{font-size:12px;color:#888;margin-right:6px}
 </style>
