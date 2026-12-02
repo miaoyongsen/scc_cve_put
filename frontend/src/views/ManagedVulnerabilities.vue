@@ -32,7 +32,7 @@
           <input ref="importInput" type="file" accept=".xls,.xlsx,.xlsm,.csv,.tsv,.ods" hidden @change="onImportFile"/>
         </div>
       </div>
-      <n-data-table class="vuln-table" :columns="columns" :data="items" :loading="loading" :row-key="r=>r.id" :pagination="false" :scroll-x="1790" :single-line="false"/>
+      <n-data-table class="vuln-table" :columns="columns" :data="items" :loading="loading" :row-key="r=>r.id" :pagination="false" :scroll-x="1910" :single-line="false"/>
       <div class="pager"><span>共 {{total}} 条</span><n-pagination :page="page" :page-size="20" :item-count="total" @update:page="changePage"/></div>
     </section>
     <n-modal v-model:show="importResultVisible" preset="card" title="批量导入结果" style="width:min(720px,95vw)"><n-alert :type="importResult.failed ? 'warning' : 'success'">成功：{{importResult.imported}} 条；失败：{{importResult.failed}} 条。{{importResult.failed ? '存在错误，本次未写入任何漏洞。' : '已完成导入。'}}</n-alert><n-data-table v-if="importResult.errors?.length" style="margin-top:16px" :columns="importErrorColumns" :data="importResult.errors" :pagination="{pageSize:10}"/></n-modal>
@@ -66,6 +66,7 @@
               <div class="detail-field"><span>Status</span><p>{{viewRecord.workflow_state||'待分配'}}</p></div>
               <div class="detail-field"><span>Aging Day</span><p>{{viewRecord.aging_days??'—'}}</p></div>
               <div class="detail-field"><span>是否修复</span><p>{{viewRecord.status||'—'}}</p></div>
+              <div class="detail-field"><span>原平台状态</span><p>{{viewRecord.source_status||'—'}}</p></div>
             </div>
           </section>
           <section class="finding-section">
@@ -181,6 +182,7 @@ const columns=[
  {title:'Latest Severity',key:'severity',width:145,render:r=>h(NTag,{size:'small',type:r.severity==='严重'?'error':r.severity==='高危'?'warning':r.severity==='低危'?'success':'default'},()=>r.severity)},
  {title:'Status',key:'workflow_state',width:135,render:r=>h(NTag,{size:'small',type:r.workflow_state==='风险接受'?'warning':r.workflow_state==='已修复'?'success':'default'},()=>r.workflow_state||'待分配')},
  {title:'Open Date',key:'open_date',width:125,render:r=>r.open_date||'—'},
+ {title:'Original Status',key:'source_status',width:120,render:r=>r.source_status||'—'},
  {title:'Closed Date',key:'closed_date',width:125,render:r=>r.closed_date||'—'},
  {title:'Actions',key:'actions',width:165,fixed:'right',render:r=>h(NSpace,{size:10},()=>[
     h(NButton,{type:'primary',text:true,onClick:()=>openDetails(r)},()=> '▤ View Details'),
