@@ -76,7 +76,10 @@ def read_sheet_rows(data,filename):
                 try:
                     sheets=[sheet for sheet in wb.worksheets if sheet.title not in ("导入说明","填写说明")]
                     if not sheets:raise HTTPException(422,"找不到可以导入的数据工作表")
-                    return [list(row) for row in sheets[0].iter_rows(values_only=True)]
+                    # Prefer populated data tabs; users may fill the legacy
+                    # FindingList tab rather than the default SCC template.
+                    best=max(sheets,key=lambda sh:sh.max_row or 0)
+                    return [list(row) for row in best.iter_rows(values_only=True)]
                 finally:wb.close()
             except Exception as exc:raise HTTPException(422,"无法解析Excel工作簿") from exc
         if ext==".xls":
