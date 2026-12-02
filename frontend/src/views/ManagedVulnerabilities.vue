@@ -63,10 +63,10 @@
             <h3>Risk and Status</h3>
             <div class="detail-grid">
               <div class="detail-field"><span>Latest Severity</span><p>{{viewRecord.severity||'—'}}</p></div>
-              <div class="detail-field"><span>Status</span><p>{{viewRecord.workflow_state||'待分配'}}</p></div>
+              <div class="detail-field"><span>Status (EY)</span><p>{{viewRecord.source_status||'—'}}</p></div>
               <div class="detail-field"><span>Aging Day</span><p>{{viewRecord.aging_days??'—'}}</p></div>
               <div class="detail-field"><span>是否修复</span><p>{{viewRecord.status||'—'}}</p></div>
-              <div class="detail-field"><span>原平台状态</span><p>{{viewRecord.source_status||'—'}}</p></div>
+              <div class="detail-field"><span>SCC 内部处置状态</span><p>{{viewRecord.workflow_state||'待分配'}}</p></div>
             </div>
           </section>
           <section class="finding-section">
@@ -130,7 +130,7 @@
           <n-form-item-gi label="Business Owner"><n-input v-model:value="form.business_owner"/></n-form-item-gi>
           <n-form-item-gi label="Open Date"><n-input v-model:value="form.open_date" placeholder="YYYY-MM-DD"/></n-form-item-gi>
           <n-form-item-gi label="Closed Date"><n-input v-model:value="form.closed_date" placeholder="YYYY-MM-DD"/></n-form-item-gi>
-          <n-form-item-gi label="原平台状态"><n-input v-model:value="form.source_status" placeholder="Open / Closed / Accepted"/></n-form-item-gi>
+          <n-form-item-gi label="EY Status (原平台状态)"><n-input v-model:value="form.source_status" placeholder="Open / Closed / Accepted"/></n-form-item-gi>
           <n-form-item-gi label="CWE Title"><n-input v-model:value="form.cwe_title"/></n-form-item-gi>
         </n-grid>
         <n-form-item label="Description / 漏洞描述"><n-input v-model:value="form.description" type="textarea" :autosize="{minRows:2,maxRows:8}"/></n-form-item>
@@ -180,9 +180,8 @@ const columns=[
  {title:'Testing Type',key:'testing_type',width:160,render:r=>r.testing_type||'—'},
  {title:'Network',key:'network',width:155,render:r=>r.network||'—'},
  {title:'Latest Severity',key:'severity',width:145,render:r=>h(NTag,{size:'small',type:r.severity==='严重'?'error':r.severity==='高危'?'warning':r.severity==='低危'?'success':'default'},()=>r.severity)},
- {title:'Status',key:'workflow_state',width:135,render:r=>h(NTag,{size:'small',type:r.workflow_state==='风险接受'?'warning':r.workflow_state==='已修复'?'success':'default'},()=>r.workflow_state||'待分配')},
+ {title:'Status',key:'source_status',width:135,render:r=>h(NTag,{size:'small',type:r.source_status==='Accepted'?'warning':r.source_status==='Closed'?'success':r.source_status==='Open'?'info':'default'},()=>r.source_status||'—')},
  {title:'Open Date',key:'open_date',width:125,render:r=>r.open_date||'—'},
- {title:'Original Status',key:'source_status',width:120,render:r=>r.source_status||'—'},
  {title:'Closed Date',key:'closed_date',width:125,render:r=>r.closed_date||'—'},
  {title:'Actions',key:'actions',width:165,fixed:'right',render:r=>h(NSpace,{size:10},()=>[
     h(NButton,{type:'primary',text:true,onClick:()=>openDetails(r)},()=> '▤ View Details'),
