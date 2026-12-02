@@ -75,6 +75,21 @@
               <div class="detail-field"><span>Closed Date</span><p>{{formatDetailDate(viewRecord.closed_date)}}</p></div>
             </div>
           </section>
+          <section v-if="viewRecord.cvss_score||viewRecord.cvss_vector||viewRecord.cwe_title" class="finding-section">
+            <h3>Technical Risk / 技术风险</h3>
+            <div class="detail-grid">
+              <div class="detail-field"><span>CVSS Version</span><p>{{viewRecord.cvss_version||'—'}}</p></div>
+              <div class="detail-field"><span>CVSS Score</span><p>{{viewRecord.cvss_score||'—'}}</p></div>
+              <div class="detail-field"><span>CVSS Vector</span><p>{{viewRecord.cvss_vector||'—'}}</p></div>
+              <div class="detail-field"><span>CWE Title</span><p>{{viewRecord.cwe_title||'—'}}</p></div>
+            </div>
+          </section>
+          <section v-if="viewRecord.description" class="finding-section">
+            <h3>Description / 漏洞描述</h3><div class="detail-note">{{viewRecord.description}}</div>
+          </section>
+          <section v-if="viewRecord.recommendation" class="finding-section">
+            <h3>Recommendation / 修复建议</h3><div class="detail-note">{{viewRecord.recommendation}}</div>
+          </section>
           <section v-if="viewRecord.details" class="finding-section">
             <h3>漏洞详情</h3><div class="detail-rich" v-html="viewDetailsHtml"></div>
           </section>
@@ -109,6 +124,16 @@
             <div ref="editor" class="detail-editor" contenteditable="true" aria-label="漏洞详情编辑器" @paste="onPaste" @drop.prevent="onDrop" @dragover.prevent @input="syncDetails"></div>
           </div>
         </n-form-item>
+        <n-grid :cols="2" :x-gap="16">
+          <n-form-item-gi label="IT Owner"><n-input v-model:value="form.it_owner"/></n-form-item-gi>
+          <n-form-item-gi label="Business Owner"><n-input v-model:value="form.business_owner"/></n-form-item-gi>
+          <n-form-item-gi label="Open Date"><n-input v-model:value="form.open_date" placeholder="YYYY-MM-DD"/></n-form-item-gi>
+          <n-form-item-gi label="Closed Date"><n-input v-model:value="form.closed_date" placeholder="YYYY-MM-DD"/></n-form-item-gi>
+          <n-form-item-gi label="原平台状态"><n-input v-model:value="form.source_status" placeholder="Open / Closed / Accepted"/></n-form-item-gi>
+          <n-form-item-gi label="CWE Title"><n-input v-model:value="form.cwe_title"/></n-form-item-gi>
+        </n-grid>
+        <n-form-item label="Description / 漏洞描述"><n-input v-model:value="form.description" type="textarea" :autosize="{minRows:2,maxRows:8}"/></n-form-item>
+        <n-form-item label="Recommendation / 修复建议"><n-input v-model:value="form.recommendation" type="textarea" :autosize="{minRows:2,maxRows:8}"/></n-form-item>
         <n-form-item label="备注"><n-input v-model:value="form.remark" type="textarea" :autosize="{minRows:2,maxRows:8}" maxlength="10000" placeholder="修复进度、复测结果等"/></n-form-item>
       </n-form>
       <n-space justify="end"><n-button @click="editVisible=false">取消</n-button><n-button type="primary" :loading="saving||uploading" :disabled="!form.title.trim()||uploading" @click="save">保存</n-button></n-space>
