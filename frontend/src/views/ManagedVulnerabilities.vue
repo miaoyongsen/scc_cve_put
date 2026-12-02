@@ -32,7 +32,7 @@
           <input ref="importInput" type="file" accept=".xls,.xlsx,.xlsm,.csv,.tsv,.ods" hidden @change="onImportFile"/>
         </div>
       </div>
-      <n-data-table class="vuln-table" :columns="columns" :data="items" :loading="loading" :row-key="r=>r.id" :pagination="false" :scroll-x="1530" :single-line="false"/>
+      <n-data-table class="vuln-table" :columns="columns" :data="items" :loading="loading" :row-key="r=>r.id" :pagination="false" :scroll-x="1790" :single-line="false"/>
       <div class="pager"><span>共 {{total}} 条</span><n-pagination :page="page" :page-size="20" :item-count="total" @update:page="changePage"/></div>
     </section>
     <n-modal v-model:show="importResultVisible" preset="card" title="批量导入结果" style="width:min(720px,95vw)"><n-alert :type="importResult.failed ? 'warning' : 'success'">成功：{{importResult.imported}} 条；失败：{{importResult.failed}} 条。{{importResult.failed ? '存在错误，本次未写入任何漏洞。' : '已完成导入。'}}</n-alert><n-data-table v-if="importResult.errors?.length" style="margin-top:16px" :columns="importErrorColumns" :data="importResult.errors" :pagination="{pageSize:10}"/></n-modal>
@@ -140,11 +140,11 @@ const editVisible=ref(false),editingId=ref(null),editor=ref(null),fileInput=ref(
 const viewVisible=ref(false),viewRecord=ref(null),viewDetailsHtml=ref("")
 const detailBlobUrls=new Set()
 const blobPaths=new Map(),blobUrls=new Set()
-const blank=()=>({title:'',severity:'高危',status:'未修复',workflow_state:'待分配',project:'',entity:'',asset_name:'',da_no:'',testing_type:'',network:'',remark:'',details:''})
+const blank=()=>({title:'',severity:'高危',status:'未修复',workflow_state:'待分配',project:'',entity:'',asset_name:'',da_no:'',testing_type:'',network:'',source_status:'',it_owner:'',business_owner:'',open_date:'',closed_date:'',aging_day:'',original_severity:'',cvss_version:'',cvss_score:'',cvss_vector:'',closed_on_retest_number:'',cwe_title:'',description:'',recommendation:'',remark:'',details:''})
 const form=ref(blank())
 const severityOptions=['严重','高危','中危','低危','未知'].map(v=>({label:v,value:v}))
 const statusOptions=['未修复','修复中','已修复','不适用'].map(v=>({label:v,value:v}))
-const workflowOptions=['待分配','修复中','已修复','复测不通过'].map(v=>({label:v,value:v}))
+const workflowOptions=['待分配','修复中','已修复','复测不通过','风险接受'].map(v=>({label:v,value:v}))
 const columns=[
  {title:'Project',key:'project',width:175,render:r=>r.project||'—'},
  {title:'Entity',key:'entity',width:105,render:r=>r.entity||'—'},
@@ -154,7 +154,9 @@ const columns=[
  {title:'Testing Type',key:'testing_type',width:160,render:r=>r.testing_type||'—'},
  {title:'Network',key:'network',width:155,render:r=>r.network||'—'},
  {title:'Latest Severity',key:'severity',width:145,render:r=>h(NTag,{size:'small',type:r.severity==='严重'?'error':r.severity==='高危'?'warning':r.severity==='低危'?'success':'default'},()=>r.severity)},
- {title:'Status',key:'workflow_state',width:135,render:r=>r.workflow_state||'待分配'},
+ {title:'Status',key:'workflow_state',width:135,render:r=>h(NTag,{size:'small',type:r.workflow_state==='风险接受'?'warning':r.workflow_state==='已修复'?'success':'default'},()=>r.workflow_state||'待分配')},
+ {title:'Open Date',key:'open_date',width:125,render:r=>r.open_date||'—'},
+ {title:'Closed Date',key:'closed_date',width:125,render:r=>r.closed_date||'—'},
  {title:'Actions',key:'actions',width:165,fixed:'right',render:r=>h(NSpace,{size:10},()=>[
     h(NButton,{type:'primary',text:true,onClick:()=>openDetails(r)},()=> '▤ View Details'),
     h(NButton,{type:'error',text:true,onClick:()=>remove(r)},()=> '删除')
@@ -274,7 +276,7 @@ async function loadEditor(html){
 async function startCreate(){revokeBlobs();editingId.value=null;form.value=blank();editVisible.value=true;await loadEditor('')}
 async function openEdit(row){
  revokeBlobs();editingId.value=row.id
- form.value={title:row.title,severity:row.severity,status:row.status,workflow_state:row.workflow_state||'待分配',project:row.project||'',entity:row.entity||'',asset_name:row.asset_name||'',da_no:row.da_no||'',testing_type:row.testing_type||'',network:row.network||'',remark:row.remark||'',details:row.details||''}
+ form.value={title:row.title,severity:row.severity,status:row.status,workflow_state:row.workflow_state||'待分配',project:row.project||'',entity:row.entity||'',asset_name:row.asset_name||'',da_no:row.da_no||'',testing_type:row.testing_type||'',network:row.network||'',source_status:row.source_status||'',it_owner:row.it_owner||'',business_owner:row.business_owner||'',open_date:row.open_date||'',closed_date:row.closed_date||'',aging_day:row.aging_day||'',original_severity:row.original_severity||'',cvss_version:row.cvss_version||'',cvss_score:row.cvss_score||'',cvss_vector:row.cvss_vector||'',closed_on_retest_number:row.closed_on_retest_number||'',cwe_title:row.cwe_title||'',description:row.description||'',recommendation:row.recommendation||'',remark:row.remark||'',details:row.details||''}
  editVisible.value=true;await loadEditor(form.value.details)
 }
 function syncDetails(){form.value.details=editor.value?.innerHTML||''}
