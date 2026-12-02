@@ -52,18 +52,18 @@ const importErrorColumns=[{title:"Excel行号",key:"row",width:110},{title:"错�
 const search=ref(''),severity=ref(null),status=ref(null),workflowState=ref(null)
 const editVisible=ref(false),editingId=ref(null),editor=ref(null),fileInput=ref(null)
 const blobPaths=new Map(),blobUrls=new Set()
-const blank=()=>({title:'',severity:'高危',status:'未修复',workflow_state:'待分拣',remark:'',details:''})
+const blank=()=>({title:'',severity:'高危',status:'未修复',workflow_state:'待分配',remark:'',details:''})
 const form=ref(blank())
 const severityOptions=['严重','高危','中危','低危','未知'].map(v=>({label:v,value:v}))
 const statusOptions=['未修复','修复中','已修复','不适用'].map(v=>({label:v,value:v}))
-const workflowOptions=['待分拣','待签收','修复中','待安全验证','待完结','已关闭'].map(v=>({label:v,value:v}))
+const workflowOptions=['待分配','修复中','已修复','复测不通过'].map(v=>({label:v,value:v}))
 const columns=[
  {title:'编号',key:'id',width:90,render:r=>'#'+r.id},
  {title:'漏洞标题',key:'title',minWidth:340},
  {title:'等级',key:'severity',width:90,render:r=>h(NTag,{size:'small',type:r.severity==='严重'?'error':r.severity==='高危'?'warning':'default'},()=>r.severity)},
  {title:'登记时间',key:'created_at',width:185,render:r=>r.created_at?new Date(r.created_at).toLocaleString('zh-CN'):'—'},
  {title:'是否修复',key:'status',width:110,render:r=>h(NTag,{type:r.status==='已修复'?'success':r.status==='修复中'?'info':'default'},()=>r.status)},
- {title:'漏洞状态',key:'workflow_state',width:140,render:r=>h(NTag,{type:r.workflow_state==='已关闭'?'success':r.workflow_state==='修复中'?'info':'default'},()=>r.workflow_state||'待分拣')},
+ {title:'漏洞状态',key:'workflow_state',width:140,render:r=>h(NTag,{type:r.workflow_state==='已修复'?'success':r.workflow_state==='复测不通过'?'error':r.workflow_state==='修复中'?'info':'default'},()=>r.workflow_state||'待分配')},
  {title:'备注',key:'remark',minWidth:230,render:r=>h('div',{style:'white-space:pre-wrap;overflow-wrap:anywhere;max-height:85px;overflow:auto'},r.remark||'—')},
  {title:'操作',key:'action',width:140,render:r=>h(NSpace,{size:12},()=>[
    h(NButton,{type:'primary',text:true,onClick:()=>openEdit(r)},()=> '查看 / 编辑'),
@@ -124,7 +124,7 @@ async function loadEditor(html){
 async function startCreate(){revokeBlobs();editingId.value=null;form.value=blank();editVisible.value=true;await loadEditor('')}
 async function openEdit(row){
  revokeBlobs();editingId.value=row.id
- form.value={title:row.title,severity:row.severity,status:row.status,workflow_state:row.workflow_state||'待分拣',remark:row.remark||'',details:row.details||''}
+ form.value={title:row.title,severity:row.severity,status:row.status,workflow_state:row.workflow_state||'待分配',remark:row.remark||'',details:row.details||''}
  editVisible.value=true;await loadEditor(form.value.details)
 }
 function syncDetails(){form.value.details=editor.value?.innerHTML||''}
