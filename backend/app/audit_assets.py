@@ -95,7 +95,7 @@ def create_asset(body:AssetInput):
         db.add(row);db.commit();db.refresh(row)
         return {"code":0,"data":dto(row)}
 
-@router.put("/{asset_id}")
+@router.put("/item/{asset_id}")
 def update_asset(asset_id:int,body:AssetInput):
     validate(body)
     with Session(engine) as db:
@@ -105,7 +105,7 @@ def update_asset(asset_id:int,body:AssetInput):
         db.commit()
         return {"code":0,"data":dto(row)}
 
-@router.delete("/{asset_id}")
+@router.delete("/item/{asset_id}")
 def delete_asset(asset_id:int):
     with Session(engine) as db:
         row=db.get(AuditAsset,asset_id)
