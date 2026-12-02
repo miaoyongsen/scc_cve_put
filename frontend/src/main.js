@@ -17,6 +17,7 @@ import MailTasks from './views/MailTasks.vue'
 import EmailSettings from './views/EmailSettings.vue'
 import ManagedVulnerabilities from './views/ManagedVulnerabilities.vue'
 import VulnerabilitySLA from './views/VulnerabilitySLA.vue'
+import AuditAssets from './views/AuditAssets.vue'
 import WafBlock from './views/WafBlock.vue'
 import WafPushSettings from './views/WafPushSettings.vue'
 const router = createRouter({history:createWebHistory(),routes:[
@@ -34,6 +35,7 @@ const router = createRouter({history:createWebHistory(),routes:[
 {path:'/mail-tasks',component:MailTasks},
 {path:'/managed-vulnerabilities',component:ManagedVulnerabilities},
 {path:'/vulnerability-sla',component:VulnerabilitySLA},
+{path:'/audit-assets',component:AuditAssets},
 {path:'/waf-block',component:WafBlock},
 {path:'/waf-push-settings',component:WafPushSettings},
 {path:'/email-settings',component:EmailSettings},
