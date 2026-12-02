@@ -44,6 +44,7 @@ const groups = [
   ] },
   { key: 'vulnerability_management', label: '漏洞管理', children: [
     { label: '漏洞列表', path: '/managed-vulnerabilities' },
+    { label: '资产列表', path: '/audit-assets' },
     { label: 'SLA管理', path: '/vulnerability-sla' }
   ] },
   { key: 'msoc', label: 'MSOC推送', children: [
