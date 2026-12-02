@@ -29,7 +29,7 @@
           <n-button :loading="downloading" @click="downloadTemplate">模板导出</n-button>
           <n-button :loading="importing" @click="chooseImport">批量导入</n-button>
           <n-button type="primary" @click="startCreate">新增漏洞</n-button>
-          <input ref="importInput" type="file" accept=".xlsx" hidden @change="onImportFile"/>
+          <input ref="importInput" type="file" accept=".xls,.xlsx,.xlsm,.csv,.tsv,.ods" hidden @change="onImportFile"/>
         </div>
       </div>
       <n-data-table class="vuln-table" :columns="columns" :data="items" :loading="loading" :row-key="r=>r.id" :pagination="false" :scroll-x="1530" :single-line="false"/>
@@ -191,8 +191,8 @@ async function downloadTemplate(){
 function chooseImport(){importInput.value?.click()}
 async function onImportFile(e){
  const file=e.target.files?.[0];e.target.value="";if(!file)return
- if(!file.name.toLowerCase().endsWith(".xlsx")){msg.error("请选择.xlsx文件");return}
- if(file.size>5*1024*1024){msg.error("Excel文件不能超过5MB");return}
+ if(!/\.(xls|xlsx|xlsm|csv|tsv|ods)$/i.test(file.name)){msg.error("支持xls、xlsx、xlsm、csv、tsv、ods");return}
+ if(file.size>20*1024*1024){msg.error("文件不能超过20MB");return}
  if(!confirm("确认批量导入 "+file.name+" ？校验全部通过才会入库。"))return
  importing.value=true
  try{
