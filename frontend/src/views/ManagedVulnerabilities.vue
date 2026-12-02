@@ -358,4 +358,22 @@ onMounted(refreshAll)
 .details-wrap{width:100%}.detail-editor{min-height:190px;max-height:380px;overflow-y:auto;padding:12px 15px;border:1px solid #d9d9d9;border-radius:6px;outline:none;line-height:1.65;overflow-wrap:anywhere}
 .detail-editor:focus{border-color:#2080f0}.detail-editor :deep(img){display:block;max-width:100%;height:auto;margin:12px 0;border-radius:4px}
 @media(max-width:1100px){.audit-shell{padding:16px}.statistics-panel{margin:0 10px 26px}.details-panel{margin:0;padding:12px}.search-panel{margin:0 0 20px}}
+
+.finding-dialog{background:#fff;display:flex;flex-direction:column;width:min(1190px,94vw);max-height:90vh;overflow:hidden;box-shadow:0 8px 25px rgba(0,0,0,.15);border-radius:5px}
+.finding-dialog-head{height:62px;box-sizing:border-box;background:#faf9f8;border-bottom:1px solid #d2d2d2;display:flex;align-items:center;justify-content:center;position:relative;flex-shrink:0;color:#171717;font-size:23px;font-weight:500}
+.detail-close{position:absolute;right:15px;top:8px;font-size:38px;color:#aaa;background:none;border:0;cursor:pointer}
+.detail-close:hover{color:#444}
+.finding-dialog-body{padding:26px 28px;overflow-y:auto;min-height:0}
+.finding-section{border:1px solid #ddd;border-radius:9px;background:#fafafa;padding:24px 25px 28px;margin-bottom:24px}
+.finding-section h3{font-size:21px;font-weight:700;color:#333;border-bottom:1px solid #ddd;padding:0 0 18px;margin:0 0 21px}
+.detail-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:23px 28px}
+.detail-field.wide{grid-column:1/-1}
+.detail-field{min-width:0}
+.detail-field span{font-weight:700;color:#747474;font-size:16px}
+.detail-field p{font-size:19px;margin:7px 0 0;line-height:1.48;color:#292929;white-space:pre-wrap;overflow-wrap:anywhere}
+.detail-rich{font-size:15px;line-height:1.8;overflow-wrap:anywhere}
+.detail-rich :deep(img){display:block;max-width:100%;height:auto;margin:13px 0}
+.detail-note{white-space:pre-wrap;line-height:1.7}
+.finding-dialog-footer{display:flex;justify-content:flex-end;align-items:center;gap:12px;padding:14px 30px;border-top:1px solid #ddd;background:#fff;flex-shrink:0}
+@media(max-width:650px){.finding-dialog{width:96vw;max-height:94vh}.finding-dialog-body{padding:14px}.finding-section{padding:16px}.detail-grid{grid-template-columns:1fr}.detail-field.wide{grid-column:auto}.finding-dialog-head{font-size:20px}}
 </style>
