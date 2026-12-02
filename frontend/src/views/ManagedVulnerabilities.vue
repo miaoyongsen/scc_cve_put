@@ -36,6 +36,55 @@
       <div class="pager"><span>共 {{total}} 条</span><n-pagination :page="page" :page-size="20" :item-count="total" @update:page="changePage"/></div>
     </section>
     <n-modal v-model:show="importResultVisible" preset="card" title="批量导入结果" style="width:min(720px,95vw)"><n-alert :type="importResult.failed ? 'warning' : 'success'">成功：{{importResult.imported}} 条；失败：{{importResult.failed}} 条。{{importResult.failed ? '存在错误，本次未写入任何漏洞。' : '已完成导入。'}}</n-alert><n-data-table v-if="importResult.errors?.length" style="margin-top:16px" :columns="importErrorColumns" :data="importResult.errors" :pagination="{pageSize:10}"/></n-modal>
+    <n-modal v-model:show="viewVisible" :mask-closable="true" @after-leave="closeDetailImages">
+      <div class="finding-dialog" role="dialog" aria-label="Finding Details">
+        <div class="finding-dialog-head"><span>Finding Details</span><button class="detail-close" type="button" aria-label="关闭详情" @click="viewVisible=false">×</button></div>
+        <div v-if="viewRecord" class="finding-dialog-body">
+          <section class="finding-section">
+            <h3>Finding Overview</h3>
+            <div class="detail-grid">
+              <div class="detail-field wide"><span>Finding Name</span><p>{{viewRecord.title||'—'}}</p></div>
+              <div class="detail-field"><span>Project</span><p>{{viewRecord.project||'—'}}</p></div>
+              <div class="detail-field"><span>Entity</span><p>{{viewRecord.entity||'—'}}</p></div>
+            </div>
+          </section>
+          <section class="finding-section">
+            <h3>Asset Context</h3>
+            <div class="detail-grid">
+              <div class="detail-field"><span>Asset Name</span><p>{{viewRecord.asset_context?.asset_name||viewRecord.asset_name||'—'}}</p></div>
+              <div class="detail-field"><span>Asset Number</span><p>{{viewRecord.asset_context?.da_no||viewRecord.da_no||'—'}}</p></div>
+              <div class="detail-field"><span>Testing Type</span><p>{{viewRecord.asset_context?.testing_type||viewRecord.testing_type||'—'}}</p></div>
+              <div class="detail-field"><span>Network</span><p>{{viewRecord.asset_context?.network||viewRecord.network||'—'}}</p></div>
+              <div class="detail-field"><span>IT Owner</span><p>{{viewRecord.asset_context?.it_owner||'—'}}</p></div>
+              <div class="detail-field"><span>Business Owner</span><p>{{viewRecord.asset_context?.business_owner||'—'}}</p></div>
+            </div>
+          </section>
+          <section class="finding-section">
+            <h3>Risk and Status</h3>
+            <div class="detail-grid">
+              <div class="detail-field"><span>Latest Severity</span><p>{{viewRecord.severity||'—'}}</p></div>
+              <div class="detail-field"><span>Status</span><p>{{viewRecord.workflow_state||'待分配'}}</p></div>
+              <div class="detail-field"><span>Aging Day</span><p>{{viewRecord.aging_days??'—'}}</p></div>
+              <div class="detail-field"><span>是否修复</span><p>{{viewRecord.status||'—'}}</p></div>
+            </div>
+          </section>
+          <section class="finding-section">
+            <h3>Dates</h3>
+            <div class="detail-grid">
+              <div class="detail-field"><span>Open Date</span><p>{{formatDetailDate(viewRecord.open_date)}}</p></div>
+              <div class="detail-field"><span>Closed Date</span><p>{{formatDetailDate(viewRecord.closed_date)}}</p></div>
+            </div>
+          </section>
+          <section v-if="viewRecord.details" class="finding-section">
+            <h3>漏洞详情</h3><div class="detail-rich" v-html="viewDetailsHtml"></div>
+          </section>
+          <section v-if="viewRecord.remark" class="finding-section">
+            <h3>备注</h3><div class="detail-note">{{viewRecord.remark}}</div>
+          </section>
+        </div>
+        <div class="finding-dialog-footer"><n-button @click="viewVisible=false">Cancel</n-button><n-button type="primary" :disabled="!viewRecord" @click="editFromDetails">编辑漏洞</n-button></div>
+      </div>
+    </n-modal>
     <n-modal v-model:show="editVisible" preset="card" :title="editingId?'编辑漏洞':'新增漏洞'" style="width:min(870px,96vw);max-height:93vh;overflow-y:auto" @after-leave="revokeBlobs">
       <n-form label-placement="top">
         <n-form-item label="漏洞标题" required><n-input v-model:value="form.title" placeholder="请输入漏洞标题" maxlength="500" show-count/></n-form-item>
@@ -88,6 +137,8 @@ const importInput=ref(null),importing=ref(false),downloading=ref(false),importRe
 const importErrorColumns=[{title:"Excel行号",key:"row",width:110},{title:"错误原因",key:"reason"}]
 const search=ref(''),severity=ref(null),status=ref(null),workflowState=ref(null)
 const editVisible=ref(false),editingId=ref(null),editor=ref(null),fileInput=ref(null)
+const viewVisible=ref(false),viewRecord=ref(null),viewDetailsHtml=ref("")
+const detailBlobUrls=new Set()
 const blobPaths=new Map(),blobUrls=new Set()
 const blank=()=>({title:'',severity:'高危',status:'未修复',workflow_state:'待分配',project:'',entity:'',asset_name:'',da_no:'',testing_type:'',network:'',remark:'',details:''})
 const form=ref(blank())
@@ -105,7 +156,7 @@ const columns=[
  {title:'Latest Severity',key:'severity',width:145,render:r=>h(NTag,{size:'small',type:r.severity==='严重'?'error':r.severity==='高危'?'warning':r.severity==='低危'?'success':'default'},()=>r.severity)},
  {title:'Status',key:'workflow_state',width:135,render:r=>r.workflow_state||'待分配'},
  {title:'Actions',key:'actions',width:165,fixed:'right',render:r=>h(NSpace,{size:10},()=>[
-    h(NButton,{type:'primary',text:true,onClick:()=>openEdit(r)},()=> '▤ View Details'),
+    h(NButton,{type:'primary',text:true,onClick:()=>openDetails(r)},()=> '▤ View Details'),
     h(NButton,{type:'error',text:true,onClick:()=>remove(r)},()=> '删除')
  ])}
 ]
