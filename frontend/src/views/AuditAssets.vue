@@ -93,8 +93,8 @@ function search(){page.value=1;load()}
 function changePage(p){page.value=p;load()}
 function openCreate(){editingId.value=null;form.value=empty();editVisible.value=true}
 function openEdit(row){editingId.value=row.id;form.value=Object.fromEntries(fields.map(f=>[f.key,row[f.key]||'']));editVisible.value=true}
-async function save(){saving.value=true;try{if(editingId.value)await http.put('/'+editingId.value,form.value);else await http.post('',form.value);msg.success('保存成功');editVisible.value=false;reload()}catch(e){msg.error(e.response?.data?.detail||e.message)}finally{saving.value=false}}
-async function remove(row){if(!confirm('确定删除资产 '+row.asset_name+'？'))return;try{await http.delete('/'+row.id);msg.success('已删除');reload()}catch(e){msg.error(e.response?.data?.detail||e.message)}}
+async function save(){saving.value=true;try{if(editingId.value)await http.put('/item/'+editingId.value,form.value);else await http.post('',form.value);msg.success('保存成功');editVisible.value=false;reload()}catch(e){msg.error(e.response?.data?.detail||e.message)}finally{saving.value=false}}
+async function remove(row){if(!confirm('确定删除资产 '+row.asset_name+'？'))return;try{await http.delete('/item/'+row.id);msg.success('已删除');reload()}catch(e){msg.error(e.response?.data?.detail||e.message)}}
 function saveBlob(data,name){const url=URL.createObjectURL(data);const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500)}
 async function downloadTemplate(){try{const r=await http.get('/template',{responseType:'blob'});saveBlob(r.data,'资产列表导入模板.xlsx')}catch(e){msg.error('模板下载失败')}}
 async function exportFile(){exporting.value=true;try{const r=await http.get('/export',{params:{q:query.value,test_status:filterStatus.value||''},responseType:'blob'});saveBlob(r.data,'资产列表.xlsx')}catch(e){msg.error('导出失败')}finally{exporting.value=false}}
