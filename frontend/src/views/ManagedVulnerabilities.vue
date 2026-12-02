@@ -35,7 +35,7 @@
         <n-button size="small" type="primary" @click="startCreate">新增漏洞</n-button>
         <input ref="importInput" type="file" accept=".xls,.xlsx,.xlsm,.csv,.tsv,.ods" hidden @change="onImportFile"/>
       </div>
-      <n-data-table class="vuln-table" :columns="columns" :data="items" :loading="loading" :row-key="r=>r.id" :pagination="false" :scroll-x="2080" :single-line="false"/>
+      <n-data-table class="vuln-table" :columns="columns" :data="items" :loading="loading" :row-key="r=>r.id" :pagination="false" :scroll-x="2390" :single-line="false"/>
       <div class="pager"><span>共 {{total}} 条</span><n-pagination :page="page" :page-size="20" :item-count="total" @update:page="changePage"/></div>
     </section>
     <n-modal v-model:show="importResultVisible" preset="card" title="批量导入结果" style="width:min(720px,95vw)"><n-alert :type="importResult.failed ? 'warning' : 'success'">成功：{{importResult.imported}} 条；失败：{{importResult.failed}} 条。{{importResult.failed ? '存在错误，本次未写入任何漏洞。' : '已完成导入。'}}</n-alert><n-data-table v-if="importResult.errors?.length" style="margin-top:16px" :columns="importErrorColumns" :data="importResult.errors" :pagination="{pageSize:10}"/></n-modal>
@@ -189,6 +189,8 @@ const columns=[
  {title:'Closed Date',key:'closed_date',width:138,render:r=>formatDetailDate(r.closed_date)},
  {title:'Aging Day',key:'aging_day',width:112,render:r=>r.aging_day||'—'},
  {title:'Status',key:'source_status',width:108,render:r=>r.source_status||'—'},
+ {title:'IT Owner',key:'it_owner',minWidth:145,render:r=>r.it_owner||'—'},
+ {title:'Business Owner',key:'business_owner',minWidth:160,render:r=>r.business_owner||'—'},
  {title:'Actions',key:'actions',width:145,fixed:'right',render:r=>h(NSpace,{size:8,wrap:false},()=>[
     h(NButton,{type:'primary',text:true,onClick:()=>openDetails(r)},()=> '▤ View Details'),
     h(NButton,{type:'error',text:true,onClick:()=>remove(r)},()=> '删除')
