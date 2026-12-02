@@ -212,6 +212,47 @@ async function load(){
 }
 function applyFilters(){page.value=1;load();loadOverview()}
 function changePage(p){page.value=p;load()}
+function formatDetailDate(value){
+ if(!value)return '—'
+ const d=new Date(value)
+ return Number.isNaN(d.getTime())?'—':d.toLocaleDateString('en-US',{year:'numeric',month:'short',day:'numeric'})
+}
+function closeDetailImages(){
+ for(const url of detailBlobUrls)URL.revokeObjectURL(url)
+ detailBlobUrls.clear()
+ viewDetailsHtml.value=''
+}
+async function buildDetailHTML(source){
+ const holder=document.createElement('div')
+ holder.innerHTML=source||''
+ for(const img of holder.querySelectorAll('img')){
+   const src=img.getAttribute('src')||''
+   if(!/^\/api\/v1\/vulnerability-management\/images\/[a-f0-9]{32}$/.test(src)){img.remove();continue}
+   try{
+     const response=await http.get(src.replace('/api/v1/vulnerability-management',''),{responseType:'blob'})
+     const blobUrl=URL.createObjectURL(response.data)
+     detailBlobUrls.add(blobUrl)
+     img.setAttribute('src',blobUrl)
+   }catch(e){img.replaceWith(document.createTextNode('[图片加载失败]'))}
+ }
+ return holder.innerHTML
+}
+async function openDetails(row){
+ closeDetailImages()
+ viewRecord.value=null
+ try{
+   const response=await http.get('/findings/'+row.id+'/detail')
+   viewRecord.value=response.data.data
+   viewVisible.value=true
+   viewDetailsHtml.value=await buildDetailHTML(viewRecord.value.details)
+ }catch(e){msg.error(e.response?.data?.detail||'加载漏洞详情失败')}
+}
+function editFromDetails(){
+ const record=viewRecord.value
+ if(!record)return
+ viewVisible.value=false
+ openEdit(record)
+}
 function revokeBlobs(){for(const url of blobUrls)URL.revokeObjectURL(url);blobUrls.clear();blobPaths.clear()}
 async function loadEditor(html){
  await nextTick()
