@@ -3,7 +3,7 @@
 Supports XLSX, XLSM (data only), XLS, CSV, TSV, ODS, and legacy HTML tables
 exported with an .xls extension. Content is never evaluated as formulas.
 """
-from csv import reader as csv_reader
+from csv import reader as csv_reader, Sniffer
 from datetime import datetime
 from html.parser import HTMLParser
 from io import BytesIO, StringIO
@@ -58,8 +58,11 @@ def read_sheet_rows(data,filename):
         raise HTTPException(413,"文件不得为空，单个表格最大20MB")
     if ext in (".csv",".tsv"):
         text=_decode(data)
-        dialect="\t" if ext==".tsv" else ","
-        return [list(row) for row in csv_reader(StringIO(text),delimiter=dialect)]
+        delimiter="\t" if ext==".tsv" else ","
+        if ext==".csv":
+            try:delimiter=Sniffer().sniff(text[:8192],delimiters=",;\t").delimiter
+            except Exception:pass
+        return [list(row) for row in csv_reader(StringIO(text),delimiter=delimiter)]
     if ext==".xls" and data[:512].lower().lstrip().startswith((b"<html",b"<!doctype",b"<table",b"<?xml")):
         parser=_HTMLTable()
         parser.feed(_decode(data))
@@ -71,8 +74,9 @@ def read_sheet_rows(data,filename):
             try:
                 wb=load_workbook(BytesIO(data),read_only=True,data_only=True)
                 try:
-                    return [list(row) for sheet in wb.worksheets for row in sheet.iter_rows(values_only=True)
-                            if sheet.title not in ("导入说明","填写说明")]
+                    sheets=[sheet for sheet in wb.worksheets if sheet.title not in ("导入说明","填写说明")]
+                    if not sheets:raise HTTPException(422,"找不到可以导入的数据工作表")
+                    return [list(row) for row in sheets[0].iter_rows(values_only=True)]
                 finally:wb.close()
             except Exception as exc:raise HTTPException(422,"无法解析Excel工作簿") from exc
         if ext==".xls":
@@ -80,7 +84,7 @@ def read_sheet_rows(data,filename):
                 import xlrd
                 book=xlrd.open_workbook(file_contents=data)
                 result=[]
-                for sheet in book.sheets():
+                for sheet in book.sheets()[:1]:
                     for row in range(sheet.nrows):
                         result.append([xlrd.xldate_as_datetime(sheet.cell_value(row,col),book.datemode).strftime("%Y-%m-%d")
                             if sheet.cell_type(row,col)==xlrd.XL_CELL_DATE else sheet.cell_value(row,col)
