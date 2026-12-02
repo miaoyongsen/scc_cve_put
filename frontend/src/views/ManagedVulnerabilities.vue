@@ -35,7 +35,7 @@
         <n-button size="small" type="primary" @click="startCreate">新增漏洞</n-button>
         <input ref="importInput" type="file" accept=".xls,.xlsx,.xlsm,.csv,.tsv,.ods" hidden @change="onImportFile"/>
       </div>
-      <n-data-table class="vuln-table" :columns="columns" :data="items" :loading="loading" :row-key="r=>r.id" :pagination="false" :scroll-x="2390" :single-line="false"/>
+      <n-data-table class="vuln-table" :columns="columns" :data="items" :loading="loading" :row-key="r=>r.id" :pagination="false" :remote="true" @update:sorter="onTableSorter" :scroll-x="2390" :single-line="false"/>
       <div class="pager"><span>共 {{total}} 条</span><n-pagination :page="page" :page-size="20" :item-count="total" @update:page="changePage"/></div>
     </section>
     <n-modal v-model:show="importResultVisible" preset="card" title="批量导入结果" style="width:min(720px,95vw)"><n-alert :type="importResult.failed ? 'warning' : 'success'">成功：{{importResult.imported}} 条；失败：{{importResult.failed}} 条。{{importResult.failed ? '存在错误，本次未写入任何漏洞。' : '已完成导入。'}}</n-alert><n-data-table v-if="importResult.errors?.length" style="margin-top:16px" :columns="importErrorColumns" :data="importResult.errors" :pagination="{pageSize:10}"/></n-modal>
@@ -152,6 +152,7 @@ const http=axios.create({baseURL:'/api/v1/vulnerability-management'})
 http.interceptors.request.use(cfg=>{cfg.headers.Authorization='Bearer '+(localStorage.getItem('token')||'');return cfg})
 const msg=useMessage()
 const items=ref([]),total=ref(0),page=ref(1),loading=ref(false),saving=ref(false),uploading=ref(false),exporting=ref(false)
+const sortBy=ref("open_date"),sortOrder=ref("desc")
 const overview=ref({total:0,severities:{}})
 const project=ref(null),entity=ref(null),projectOptions=ref([]),entityOptions=ref([])
 const severityStats=computed(()=>[
@@ -177,20 +178,20 @@ const workflowOptions=['待分配','修复中','已修复','复测不通过','�
 const eyStatusOptions=['Open','Closed','Accepted'].map(v=>({label:v,value:v}))
 const severityDisplay={'严重':'Critical','高危':'High','中危':'Medium','低危':'Low','未知':'Unknown'}
 const columns=[
- {title:'Project',key:'project',width:150,render:r=>r.project||'—'},
- {title:'Entity',key:'entity',width:100,render:r=>r.entity||'—'},
- {title:'Finding Name',key:'title',minWidth:265,render:r=>h('span',{class:'finding-name'},r.title)},
- {title:'Asset Name',key:'asset_name',minWidth:225,render:r=>r.asset_name||'—'},
- {title:'DA No',key:'da_no',width:125,render:r=>r.da_no||'—'},
- {title:'Testing Type',key:'testing_type',width:145,render:r=>r.testing_type||'—'},
- {title:'Network',key:'network',width:145,render:r=>r.network||'—'},
- {title:'Latest Severity',key:'severity',width:130,render:r=>severityDisplay[r.severity]||r.severity||'—'},
- {title:'Open Date',key:'open_date',width:138,render:r=>formatDetailDate(r.open_date||r.created_at)},
- {title:'Closed Date',key:'closed_date',width:138,render:r=>formatDetailDate(r.closed_date)},
- {title:'Aging Day',key:'aging_day',width:112,render:r=>r.aging_day||'—'},
- {title:'Status',key:'source_status',width:108,render:r=>r.source_status||'—'},
- {title:'IT Owner',key:'it_owner',minWidth:145,render:r=>r.it_owner||'—'},
- {title:'Business Owner',key:'business_owner',minWidth:160,render:r=>r.business_owner||'—'},
+ {title:'Project',key:'project',sorter:'default',width:150,render:r=>r.project||'—'},
+ {title:'Entity',key:'entity',sorter:'default',width:100,render:r=>r.entity||'—'},
+ {title:'Finding Name',key:'title',sorter:'default',minWidth:265,render:r=>h('span',{class:'finding-name'},r.title)},
+ {title:'Asset Name',key:'asset_name',sorter:'default',minWidth:225,render:r=>r.asset_name||'—'},
+ {title:'DA No',key:'da_no',sorter:'default',width:125,render:r=>r.da_no||'—'},
+ {title:'Testing Type',key:'testing_type',sorter:'default',width:145,render:r=>r.testing_type||'—'},
+ {title:'Network',key:'network',sorter:'default',width:145,render:r=>r.network||'—'},
+ {title:'Latest Severity',key:'severity',sorter:'default',width:130,render:r=>severityDisplay[r.severity]||r.severity||'—'},
+ {title:'Open Date',key:'open_date',sorter:'default',defaultSortOrder:'descend',width:138,render:r=>formatDetailDate(r.open_date||r.created_at)},
+ {title:'Closed Date',key:'closed_date',sorter:'default',width:138,render:r=>formatDetailDate(r.closed_date)},
+ {title:'Aging Day',key:'aging_day',sorter:'default',width:112,render:r=>r.aging_day||'—'},
+ {title:'Status',key:'source_status',sorter:'default',width:108,render:r=>r.source_status||'—'},
+ {title:'IT Owner',key:'it_owner',sorter:'default',minWidth:145,render:r=>r.it_owner||'—'},
+ {title:'Business Owner',key:'business_owner',sorter:'default',minWidth:160,render:r=>r.business_owner||'—'},
  {title:'Actions',key:'actions',width:145,fixed:'right',render:r=>h(NSpace,{size:8,wrap:false},()=>[
     h(NButton,{type:'primary',text:true,onClick:()=>openDetails(r)},()=> '▤ View Details'),
     h(NButton,{type:'error',text:true,onClick:()=>remove(r)},()=> '删除')
@@ -242,12 +243,19 @@ async function onImportFile(e){
 }
 async function load(){
  loading.value=true
- try{const response=await http.get('/findings',{params:{page:page.value,size:20,q:search.value,severity:severity.value||'',status:status.value||'',source_status:sourceStatus.value||'',project:project.value||'',entity:entity.value||''}});items.value=response.data.data.list;total.value=response.data.data.total}
+ try{const response=await http.get('/findings',{params:{page:page.value,size:20,q:search.value,severity:severity.value||'',status:status.value||'',source_status:sourceStatus.value||'',project:project.value||'',entity:entity.value||'',sort_by:sortBy.value,sort_order:sortOrder.value}});items.value=response.data.data.list;total.value=response.data.data.total}
  catch(e){msg.error(e.response?.data?.detail||e.message)}
  finally{loading.value=false}
 }
 function applyFilters(){page.value=1;load();loadOverview()}
 function changePage(p){page.value=p;load()}
+function onTableSorter(sorter){
+ const value=Array.isArray(sorter)?sorter.find(x=>x.order):sorter
+ sortBy.value=value?.order?value.columnKey:'open_date'
+ sortOrder.value=value?.order==='ascend'?'asc':'desc'
+ page.value=1
+ load()
+}
 function formatDetailDate(value){
  if(!value)return '—'
  const d=new Date(value)
