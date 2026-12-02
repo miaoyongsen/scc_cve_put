@@ -9,7 +9,7 @@
       <label>Severity:</label>
       <n-select v-model:value="severity" :options="severityOptions" clearable placeholder="All Severity" style="width:180px"/>
       <label>Status:</label>
-      <n-select v-model:value="workflowState" :options="workflowOptions" clearable placeholder="All Status" style="width:190px"/>
+      <n-select v-model:value="sourceStatus" :options="eyStatusOptions" clearable placeholder="All Status" style="width:190px"/>
       <n-button class="search-button" @click="applyFilters">Search</n-button>
     </section>
     <section class="statistics-panel">
@@ -161,7 +161,7 @@ const severityStats=computed(()=>[
 const stats=[{key:"total",label:"全部漏洞",filter:null},{key:"待分配",label:"待分配",filter:"待分配"},{key:"修复中",label:"修复中",filter:"修复中"},{key:"已修复",label:"已修复",filter:"已修复"},{key:"复测不通过",label:"复测不通过",filter:"复测不通过"}]
 const importInput=ref(null),importing=ref(false),downloading=ref(false),importResultVisible=ref(false),importResult=ref({imported:0,failed:0,errors:[]})
 const importErrorColumns=[{title:"Excel行号",key:"row",width:110},{title:"错误原因",key:"reason"}]
-const search=ref(''),severity=ref(null),status=ref(null),workflowState=ref(null)
+const search=ref(''),severity=ref(null),status=ref(null),workflowState=ref(null),sourceStatus=ref(null)
 const editVisible=ref(false),editingId=ref(null),editor=ref(null),fileInput=ref(null)
 const viewVisible=ref(false),viewRecord=ref(null),viewDetailsHtml=ref("")
 const detailBlobUrls=new Set()
@@ -171,6 +171,7 @@ const form=ref(blank())
 const severityOptions=['严重','高危','中危','低危','未知'].map(v=>({label:v,value:v}))
 const statusOptions=['未修复','修复中','已修复','不适用'].map(v=>({label:v,value:v}))
 const workflowOptions=['待分配','修复中','已修复','复测不通过','风险接受'].map(v=>({label:v,value:v}))
+const eyStatusOptions=['Open','Closed','Accepted'].map(v=>({label:v,value:v}))
 const columns=[
  {title:'Project',key:'project',width:175,render:r=>r.project||'—'},
  {title:'Entity',key:'entity',width:105,render:r=>r.entity||'—'},
@@ -189,7 +190,7 @@ const columns=[
  ])}
 ]
 async function loadOverview(){
- try{overview.value=(await http.get("/overview",{params:{project:project.value||"",entity:entity.value||"",workflow_state:workflowState.value||""}})).data.data}catch(e){msg.error("概览统计加载失败")}
+ try{overview.value=(await http.get("/overview",{params:{project:project.value||"",entity:entity.value||"",source_status:sourceStatus.value||""}})).data.data}catch(e){msg.error("概览统计加载失败")}
 }
 async function loadFilters(){
  try{const r=await http.get("/filter-options",{params:{project:project.value||""}});projectOptions.value=r.data.data.projects.map(v=>({label:v,value:v}));entityOptions.value=r.data.data.entities.map(v=>({label:v,value:v}))}catch(e){msg.error("筛选项加载失败")}
@@ -197,11 +198,11 @@ async function loadFilters(){
 function onProjectChanged(){entity.value=null;loadFilters()}
 function refreshAll(){loadFilters();loadOverview();load()}
 function selectStat(next){workflowState.value=next;applyFilters()}
-function clearFilters(){search.value="";severity.value=null;status.value=null;workflowState.value=null;project.value=null;entity.value=null;applyFilters()}
+function clearFilters(){search.value="";severity.value=null;status.value=null;workflowState.value=null;sourceStatus.value=null;project.value=null;entity.value=null;applyFilters()}
 async function exportRows(){
  exporting.value=true
  try{
-  const r=await http.get("/export",{params:{q:search.value,severity:severity.value||"",status:status.value||"",workflow_state:workflowState.value||"",project:project.value||"",entity:entity.value||""},responseType:"blob"})
+  const r=await http.get("/export",{params:{q:search.value,severity:severity.value||"",status:status.value||"",source_status:sourceStatus.value||"",project:project.value||"",entity:entity.value||""},responseType:"blob"})
   const url=URL.createObjectURL(r.data)
   const a=document.createElement("a");a.href=url;a.download="审计漏洞台账.xlsx";document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)
  }catch(e){msg.error("导出失败："+(e.message||"请重试"))}
@@ -234,7 +235,7 @@ async function onImportFile(e){
 }
 async function load(){
  loading.value=true
- try{const response=await http.get('/findings',{params:{page:page.value,size:20,q:search.value,severity:severity.value||'',status:status.value||'',workflow_state:workflowState.value||'',project:project.value||'',entity:entity.value||''}});items.value=response.data.data.list;total.value=response.data.data.total}
+ try{const response=await http.get('/findings',{params:{page:page.value,size:20,q:search.value,severity:severity.value||'',status:status.value||'',source_status:sourceStatus.value||'',project:project.value||'',entity:entity.value||''}});items.value=response.data.data.list;total.value=response.data.data.total}
  catch(e){msg.error(e.response?.data?.detail||e.message)}
  finally{loading.value=false}
 }
