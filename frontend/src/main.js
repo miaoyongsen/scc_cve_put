@@ -15,6 +15,8 @@ import MSOCLogs from './views/MSOCLogs.vue'
 import MSOCPushSettings from './views/MSOCPushSettings.vue'
 import MailTasks from './views/MailTasks.vue'
 import EmailSettings from './views/EmailSettings.vue'
+import ManagedVulnerabilities from './views/ManagedVulnerabilities.vue'
+import VulnerabilitySLA from './views/VulnerabilitySLA.vue'
 import WafBlock from './views/WafBlock.vue'
 import WafPushSettings from './views/WafPushSettings.vue'
 const router = createRouter({history:createWebHistory(),routes:[
@@ -30,6 +32,8 @@ const router = createRouter({history:createWebHistory(),routes:[
 {path:'/msoc-logs',component:MSOCLogs},
 {path:'/msoc-push-settings',component:MSOCPushSettings},
 {path:'/mail-tasks',component:MailTasks},
+{path:'/managed-vulnerabilities',component:ManagedVulnerabilities},
+{path:'/vulnerability-sla',component:VulnerabilitySLA},
 {path:'/waf-block',component:WafBlock},
 {path:'/waf-push-settings',component:WafPushSettings},
 {path:'/email-settings',component:EmailSettings},
