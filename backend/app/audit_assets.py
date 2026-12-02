@@ -10,6 +10,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
 from .core import Base, engine, auth
+from .tabular_import import read_sheet_rows, detect_columns, stringify, MAX_BYTES, MAX_ROWS
 
 router=APIRouter(prefix="/api/v1/audit-assets",dependencies=[Depends(auth)])
 COLUMNS=(
@@ -21,8 +22,7 @@ COLUMNS=(
 )
 FIELDS=[key for key,_ in COLUMNS]
 HEADERS=[label for _,label in COLUMNS]
-MAX_IMPORT=1000
-MAX_BYTES=8*1024*1024
+MAX_IMPORT=MAX_ROWS
 
 class AuditAsset(Base):
     __tablename__="audit_asset_register"
@@ -130,7 +130,7 @@ def workbook_template():
         cell.font=Font(bold=True,color="FFFFFF")
         sheet.column_dimensions[cell.column_letter].width=32 if header in ("AssetName","Application URL","Project") else 20
     guide=book.create_sheet("导入说明")
-    for row in (("说明","内容"),("必填","AssetName"),("支持格式",".xlsx 和 .xls"),("单次最多","1000 行，8MB以内"),("处理方式","整批校验，失败时全部不入库"),("日期","YYYY-MM-DD 或 Excel 日期单元格")):
+    for row in (("说明","内容"),("必填","AssetName"),("支持格式",".xls/.xlsx/.xlsm/.csv/.tsv/.ods"),("单次最多","5000 行，20MB以内"),("处理方式","整批校验，失败时全部不入库"),("日期","YYYY-MM-DD 或 Excel 日期单元格")):
         guide.append(row)
     guide.column_dimensions["A"].width=20;guide.column_dimensions["B"].width=55
     return book
@@ -144,81 +144,63 @@ def cell_str(value):
     if isinstance(value,(date,datetime)):return value.strftime("%Y-%m-%d")
     return str(value).strip()
 
+ASSET_ALIASES={
+    "project":("Project","项目","项目名称","所属项目"),
+    "asset_name":("AssetName","Asset Name","Asset","资产名称","资产","系统名称","应用名称"),
+    "entity":("Entity","实体","国家","地区"),
+    "da_no":("DA No","DA Number","Asset Number","资产编号","资产ID"),
+    "testing_type":("Testing Type","测试类型","测试方式"),
+    "application_url":("Application URL","URL","应用地址","系统地址","访问地址"),
+    "network":("Network","网络","网络类型","网络环境"),
+    "application_type":("Application Type","应用类型","系统类型"),
+    "complexity":("Complexity","复杂度"),
+    "start_date":("Start Date","开始日期","测试开始时间"),
+    "end_date":("End Date","结束日期","测试结束时间"),
+    "test_status":("Test Status","测试状态","状态","进度"),
+    "it_owner":("IT Owner","IT负责人","技术负责人"),
+    "business_owner":("Business Owner","业务负责人"),
+}
+
 def parse_rows(rows):
-    records=[];errors=[]
-    nonempty=[(i,list(row)) for i,row in enumerate(rows,1) if any(cell_str(x) for x in row)]
-    if not nonempty:raise HTTPException(422,"表格为空")
-    # Some legacy asset spreadsheets have a title line above the header.
-    header_index=None;columns={}
-    for pos,(number,row) in enumerate(nonempty[:15]):
-        labels=[cell_str(c).lower().replace(" ","").replace("_","") for c in row]
-        mapping={}
-        for key,label in COLUMNS:
-            norm=label.lower().replace(" ","").replace("_","")
-            if norm in labels:mapping[key]=labels.index(norm)
-        if "asset_name" in mapping and ("project" in mapping or "da_no" in mapping):
-            header_index=pos;columns=mapping;break
-    if header_index is None:raise HTTPException(422,"缺少 AssetName 等资产表头，请使用模板")
-    for row_number,row in nonempty[header_index+1:]:
-        if len(records)+len(errors)>=MAX_IMPORT:
-            errors.append({"row":row_number,"reason":"单次最多导入1000条"});break
-        values={}
-        for key,index in columns.items():
-            values[key]=cell_str(row[index]) if index<len(row) else ""
+    rows=list(rows)
+    header_index,columns=detect_columns(rows,ASSET_ALIASES,("asset_name",))
+    records=[];errors=[];processed=0
+    for row_no,row in enumerate(rows[header_index+1:],header_index+2):
+        if not any(stringify(v) for v in row):continue
+        processed+=1
+        if processed>MAX_IMPORT:
+            errors.append({"row":row_no,"reason":"单次最多导入%d条"%MAX_IMPORT})
+            break
+        values={key:stringify(row[index]) if index<len(row) else "" for key,index in columns.items()}
         if not values.get("asset_name"):
-            errors.append({"row":row_number,"reason":"AssetName 不能为空"})
+            errors.append({"row":row_no,"reason":"AssetName 不能为空"})
             continue
         try:
             record=AssetInput(**values)
             validate(record)
             records.append({key:getattr(record,key) for key in FIELDS})
         except Exception:
-            errors.append({"row":row_number,"reason":"字段值不合法或超过长度限制"})
+            errors.append({"row":row_no,"reason":"字段值不合法或超过长度限制"})
         if len(errors)>=100:break
     return records,errors
 
 def parse_uploaded_asset(raw,ext):
-    if ext==".xlsx":
-        try:
-            book=load_workbook(BytesIO(raw),read_only=True,data_only=True)
-            try:return parse_rows(book.active.iter_rows(values_only=True))
-            finally:book.close()
-        except HTTPException:raise
-        except Exception as exc:raise HTTPException(422,"无法读取 xlsx 文件") from exc
-    # xlrd 2.x reads legacy BIFF .xls without Excel macros.
-    try:
-        import xlrd
-        book=xlrd.open_workbook(file_contents=raw)
-        sheet=book.sheet_by_index(0)
-        def rows():
-            for index in range(sheet.nrows):
-                values=[]
-                for col in range(sheet.ncols):
-                    cell=sheet.cell(index,col)
-                    if cell.ctype==xlrd.XL_CELL_DATE:
-                        try:
-                            stamp=xlrd.xldate_as_datetime(cell.value,book.datemode).strftime("%Y-%m-%d")
-                            values.append(stamp)
-                        except ValueError:values.append(str(cell.value))
-                    else:values.append(cell.value)
-                yield values
-        return parse_rows(rows())
-    except HTTPException:raise
-    except Exception as exc:raise HTTPException(422,"无法读取 xls 文件，请检查格式") from exc
+    # ext is retained for compatibility with older test helpers.
+    return parse_rows(read_sheet_rows(raw,"assets"+ext))
 
 @router.post("/import")
 async def import_assets(file:UploadFile=File(...)):
-    name=(file.filename or "").lower()
-    ext=".xlsx" if name.endswith(".xlsx") else ".xls" if name.endswith(".xls") else ""
-    if not ext:raise HTTPException(415,"只支持 .xls / .xlsx")
-    payload=await file.read(MAX_BYTES+1)
-    if not payload or len(payload)>MAX_BYTES:raise HTTPException(413,"文件最大8MB")
-    records,errors=parse_uploaded_asset(payload,ext)
-    if errors:return {"code":1,"message":"导入校验失败，没有写入数据","data":{"imported":0,"errors":errors}}
+    name=file.filename or ""
+    raw=await file.read(MAX_BYTES+1)
+    records,errors=parse_rows(read_sheet_rows(raw,name))
+    if errors:
+        return {"code":1,"message":"导入校验失败，没有写入数据","data":{
+            "imported":0,"failed":len(errors),"errors":errors}}
     if not records:raise HTTPException(422,"没有可导入的资产")
     with Session(engine) as db:
-        db.add_all([AuditAsset(**row) for row in records]);db.commit()
-    return {"code":0,"data":{"imported":len(records),"errors":[]}}
+        db.add_all([AuditAsset(**row) for row in records])
+        db.commit()
+    return {"code":0,"data":{"imported":len(records),"failed":0,"errors":[]}}
 
 def excel_safe(value):
     v=cell_str(value)
