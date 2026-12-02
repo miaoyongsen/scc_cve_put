@@ -1,21 +1,26 @@
 <template>
   <div class="audit-shell">
-    <div class="vuln-tab"><span>Vulnerability</span></div>
     <section class="search-panel">
-      <label>Project:</label>
-      <n-select v-model:value="project" :options="projectOptions" clearable placeholder="All Project" style="width:190px" @update:value="onProjectChanged"/>
-      <label>Entity:</label>
-      <n-select v-model:value="entity" :options="entityOptions" clearable placeholder="All Entity" style="width:185px"/>
-      <label>Severity:</label>
-      <n-select v-model:value="severity" :options="severityOptions" clearable placeholder="All Severity" style="width:180px"/>
-      <label>Status:</label>
-      <n-select v-model:value="sourceStatus" :options="eyStatusOptions" clearable placeholder="All Status" style="width:190px"/>
-      <n-button class="search-button" @click="applyFilters">Search</n-button>
-      <div class="search-aux-actions">
-        <n-button size="small" :loading="downloading" @click="downloadTemplate">模板导出</n-button>
-        <n-button size="small" :loading="importing" @click="chooseImport">批量导入</n-button>
-        <n-button size="small" type="primary" @click="startCreate">新增漏洞</n-button>
-        <input ref="importInput" type="file" accept=".xls,.xlsx,.xlsm,.csv,.tsv,.ods" hidden @change="onImportFile"/>
+      <div class="filter-row">
+        <label>Project:</label>
+        <n-select v-model:value="project" :options="projectOptions" clearable placeholder="All Project" style="width:190px" @update:value="onProjectChanged"/>
+        <label>Entity:</label>
+        <n-select v-model:value="entity" :options="entityOptions" clearable placeholder="All Entity" style="width:185px"/>
+        <label>Severity:</label>
+        <n-select v-model:value="severity" :options="severityOptions" clearable placeholder="All Severity" style="width:180px"/>
+        <label>Status:</label>
+        <n-select v-model:value="sourceStatus" :options="eyStatusOptions" clearable placeholder="All Status" style="width:190px"/>
+      </div>
+      <div class="action-row">
+        <n-input v-model:value="search" clearable placeholder="Search Finding / Project / Asset" class="keyword-search" @keyup.enter="applyFilters"/>
+        <n-button class="search-button" @click="applyFilters">Search</n-button>
+        <n-button class="export-button" :loading="exporting" @click="exportRows">Export</n-button>
+        <div class="search-aux-actions">
+          <n-button size="small" :loading="downloading" @click="downloadTemplate">模板导出</n-button>
+          <n-button size="small" :loading="importing" @click="chooseImport">批量导入</n-button>
+          <n-button size="small" type="primary" @click="startCreate">新增漏洞</n-button>
+          <input ref="importInput" type="file" accept=".xls,.xlsx,.xlsm,.csv,.tsv,.ods" hidden @change="onImportFile"/>
+        </div>
       </div>
     </section>
     <section class="statistics-panel">
@@ -27,13 +32,6 @@
       </div>
     </section>
     <section class="details-panel">
-      <div class="details-header">
-        <h2>Vulnerability List</h2>
-        <div class="header-actions">
-          <n-input v-model:value="search" clearable placeholder="Search Finding / Project / Asset" style="width:290px" @keyup.enter="applyFilters"/>
-          <n-button class="export-button" :loading="exporting" @click="exportRows">Export</n-button>
-        </div>
-      </div>
       <n-data-table class="vuln-table" :columns="columns" :data="items" :loading="loading" :row-key="r=>r.id" :pagination="false" :remote="true" @update:sorter="onTableSorter" :scroll-x="2390" :single-line="false"/>
       <div class="pager"><span>共 {{total}} 条</span><n-pagination :page="page" :page-size="20" :item-count="total" @update:page="changePage"/></div>
     </section>
@@ -378,9 +376,9 @@ onMounted(refreshAll)
 </script>
 <style scoped>
 .audit-shell{background:#fff;min-height:calc(100vh - 55px);padding:27px 27px 42px;box-sizing:border-box;color:#424242}
-.vuln-tab{border-bottom:3px solid #505050;margin-bottom:19px;height:44px;display:flex;align-items:flex-start}
-.vuln-tab span{display:inline-block;background:#52565a;color:#fff;padding:8px 20px;border-radius:5px 5px 0 0;font-size:16px;box-shadow:0 2px 7px #ccc}
-.search-panel{border:1px solid #e5e5e5;border-radius:12px;display:flex;flex-wrap:wrap;align-items:center;gap:14px;padding:18px 22px;margin:0 15px 25px;box-shadow:0 3px 12px #0000000d}
+.search-panel{border:1px solid #e5e5e5;border-radius:12px;display:flex;flex-direction:column;gap:14px;padding:18px 22px;margin:0 15px 25px;box-shadow:0 3px 12px #0000000d}
+.filter-row,.action-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.keyword-search{width:min(330px,100%);min-width:220px;flex:0 1 330px}
 .search-panel label{font-size:14px;font-weight:700;color:#303030}
 .search-button,.export-button{background:#ffe000!important;border-color:#ffe000!important;color:#222!important;font-weight:700!important;min-width:108px}
 .statistics-panel{display:flex;align-items:center;gap:25px;flex-wrap:wrap;border:1px solid #e5e5e5;border-radius:12px;margin:0 45px 38px;padding:21px 25px;box-shadow:0 4px 12px #00000009}
@@ -391,9 +389,6 @@ onMounted(refreshAll)
 .severity-tile strong{font-size:28px}.severity-tile span{font-size:14px;font-weight:700;color:#606060}
 .high,.critical{color:#b80000}.medium{color:#c78a00}.low{color:#4b9c38}.unknown{color:#777}
 .details-panel{border:1px solid #e3e3e3;border-radius:12px;padding:20px 28px 26px;margin:0 15px;background:#fff}
-.details-header{background:#858585;color:white;border-radius:9px 9px 0 0;padding:13px 18px;display:flex;justify-content:space-between;align-items:center;gap:15px;flex-wrap:wrap}
-.details-header h2{font-size:21px;font-weight:750;color:#fff;margin:0}
-.header-actions{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
 .vuln-table :deep(.n-data-table-th){background:#e2e2e2!important;color:#2e2e2e!important;font-size:14px;font-weight:600!important}
 .vuln-table :deep(.n-data-table-td){padding-top:16px!important;padding-bottom:16px!important;vertical-align:top!important;font-size:13px}
 .vuln-table :deep(.n-data-table-tr:nth-child(even) .n-data-table-td){background:#fafafa}
@@ -421,5 +416,5 @@ onMounted(refreshAll)
 @media(max-width:650px){.finding-dialog{width:96vw;max-height:94vh}.finding-dialog-body{padding:14px}.finding-section{padding:16px}.detail-grid{grid-template-columns:1fr}.detail-field.wide{grid-column:auto}.finding-dialog-head{font-size:20px}}
 .search-aux-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto}
 .search-aux-actions :deep(.n-button){white-space:nowrap}
-@media(max-width:1250px){.search-aux-actions{width:100%;justify-content:flex-end}}
+@media(max-width:1100px){.search-aux-actions{width:100%;justify-content:flex-start}}
 </style>
