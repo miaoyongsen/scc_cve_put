@@ -8,10 +8,11 @@
       <n-input v-model:value="search" clearable placeholder="搜索编号、漏洞标题、备注" style="width:270px" @keyup.enter="applyFilters"/>
       <n-select v-model:value="severity" :options="severityOptions" clearable placeholder="等级" style="width:125px" @update:value="applyFilters"/>
       <n-select v-model:value="status" :options="statusOptions" clearable placeholder="是否修复" style="width:130px" @update:value="applyFilters"/>
+      <n-select v-model:value="workflowState" :options="workflowOptions" clearable placeholder="漏洞状态" style="width:160px" @update:value="applyFilters"/>
       <n-button @click="applyFilters">查询</n-button>
       <n-text depth="3">共 {{total}} 条</n-text>
     </n-space>
-    <n-data-table :columns="columns" :data="items" :loading="loading" :row-key="r=>r.id" :pagination="false" :scroll-x="1050" :single-line="false" striped/>
+    <n-data-table :columns="columns" :data="items" :loading="loading" :row-key="r=>r.id" :pagination="false" :scroll-x="1210" :single-line="false" striped/>
     <n-space justify="end" style="margin-top:16px"><n-pagination :page="page" :page-size="20" :item-count="total" @update:page="changePage"/></n-space>
     <n-modal v-model:show="importResultVisible" preset="card" title="批量导入结果" style="width:min(720px,95vw)"><n-alert :type="importResult.failed ? 'warning' : 'success'">成功：{{importResult.imported}} 条；失败：{{importResult.failed}} 条。{{importResult.failed ? '存在错误，本次未写入任何漏洞。' : '已完成导入。'}}</n-alert><n-data-table v-if="importResult.errors?.length" style="margin-top:16px" :columns="importErrorColumns" :data="importResult.errors" :pagination="{pageSize:10}"/></n-modal>
     <n-modal v-model:show="editVisible" preset="card" :title="editingId?'编辑漏洞':'新增漏洞'" style="width:min(870px,96vw);max-height:93vh;overflow-y:auto" @after-leave="revokeBlobs">
@@ -20,6 +21,7 @@
         <n-grid :cols="2" :x-gap="16">
           <n-form-item-gi label="漏洞等级"><n-select v-model:value="form.severity" :options="severityOptions"/></n-form-item-gi>
           <n-form-item-gi label="是否修复"><n-select v-model:value="form.status" :options="statusOptions"/></n-form-item-gi>
+          <n-form-item-gi span="2" label="漏洞状态"><n-select v-model:value="form.workflow_state" :options="workflowOptions"/></n-form-item-gi>
         </n-grid>
         <n-form-item label="漏洞详情">
           <div class="details-wrap">
@@ -47,19 +49,21 @@ const msg=useMessage()
 const items=ref([]),total=ref(0),page=ref(1),loading=ref(false),saving=ref(false),uploading=ref(false)
 const importInput=ref(null),importing=ref(false),downloading=ref(false),importResultVisible=ref(false),importResult=ref({imported:0,failed:0,errors:[]})
 const importErrorColumns=[{title:"Excel行号",key:"row",width:110},{title:"错误原因",key:"reason"}]
-const search=ref(''),severity=ref(null),status=ref(null)
+const search=ref(''),severity=ref(null),status=ref(null),workflowState=ref(null)
 const editVisible=ref(false),editingId=ref(null),editor=ref(null),fileInput=ref(null)
 const blobPaths=new Map(),blobUrls=new Set()
-const blank=()=>({title:'',severity:'高危',status:'未修复',remark:'',details:''})
+const blank=()=>({title:'',severity:'高危',status:'未修复',workflow_state:'待分拣',remark:'',details:''})
 const form=ref(blank())
 const severityOptions=['严重','高危','中危','低危','未知'].map(v=>({label:v,value:v}))
 const statusOptions=['未修复','修复中','已修复','不适用'].map(v=>({label:v,value:v}))
+const workflowOptions=['待分拣','待签收','修复中','待安全验证','待完结','已关闭'].map(v=>({label:v,value:v}))
 const columns=[
  {title:'编号',key:'id',width:90,render:r=>'#'+r.id},
  {title:'漏洞标题',key:'title',minWidth:340},
  {title:'等级',key:'severity',width:90,render:r=>h(NTag,{size:'small',type:r.severity==='严重'?'error':r.severity==='高危'?'warning':'default'},()=>r.severity)},
  {title:'登记时间',key:'created_at',width:185,render:r=>r.created_at?new Date(r.created_at).toLocaleString('zh-CN'):'—'},
  {title:'是否修复',key:'status',width:110,render:r=>h(NTag,{type:r.status==='已修复'?'success':r.status==='修复中'?'info':'default'},()=>r.status)},
+ {title:'漏洞状态',key:'workflow_state',width:140,render:r=>h(NTag,{type:r.workflow_state==='已关闭'?'success':r.workflow_state==='修复中'?'info':'default'},()=>r.workflow_state||'待分拣')},
  {title:'备注',key:'remark',minWidth:230,render:r=>h('div',{style:'white-space:pre-wrap;overflow-wrap:anywhere;max-height:85px;overflow:auto'},r.remark||'—')},
  {title:'操作',key:'action',width:140,render:r=>h(NSpace,{size:12},()=>[
    h(NButton,{type:'primary',text:true,onClick:()=>openEdit(r)},()=> '查看 / 编辑'),
@@ -93,7 +97,7 @@ async function onImportFile(e){
 }
 async function load(){
  loading.value=true
- try{const response=await http.get('/findings',{params:{page:page.value,size:20,q:search.value,severity:severity.value||'',status:status.value||''}});items.value=response.data.data.list;total.value=response.data.data.total}
+ try{const response=await http.get('/findings',{params:{page:page.value,size:20,q:search.value,severity:severity.value||'',status:status.value||'',workflow_state:workflowState.value||''}});items.value=response.data.data.list;total.value=response.data.data.total}
  catch(e){msg.error(e.response?.data?.detail||e.message)}
  finally{loading.value=false}
 }
@@ -120,7 +124,7 @@ async function loadEditor(html){
 async function startCreate(){revokeBlobs();editingId.value=null;form.value=blank();editVisible.value=true;await loadEditor('')}
 async function openEdit(row){
  revokeBlobs();editingId.value=row.id
- form.value={title:row.title,severity:row.severity,status:row.status,remark:row.remark||'',details:row.details||''}
+ form.value={title:row.title,severity:row.severity,status:row.status,workflow_state:row.workflow_state||'待分拣',remark:row.remark||'',details:row.details||''}
  editVisible.value=true;await loadEditor(form.value.details)
 }
 function syncDetails(){form.value.details=editor.value?.innerHTML||''}
