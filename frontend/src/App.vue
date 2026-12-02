@@ -42,6 +42,10 @@ const groups = [
     { label: '情报来源配置', path: '/sources' },
     { label: 'CVE情报推送配置', path: '/push-settings' }
   ] },
+  { key: 'vulnerability_management', label: '漏洞管理', children: [
+    { label: '漏洞列表', path: '/managed-vulnerabilities' },
+    { label: 'SLA管理', path: '/vulnerability-sla' }
+  ] },
   { key: 'msoc', label: 'MSOC推送', children: [
     { label: 'MSOC日志', path: '/msoc-logs' },
     { label: 'MSOC推送配置', path: '/msoc-push-settings' }
@@ -61,7 +65,7 @@ const groups = [
 ]
 const isMobile = () => window.matchMedia('(max-width: 760px)').matches
 const sidebarOpen = ref(!isMobile() && localStorage.getItem('scc-sidebar-open') !== 'false')
-const expanded = reactive({ cve: false, msoc: false, mail: false, protection: false, common: false })
+const expanded = reactive({ cve: false, vulnerability_management: false, msoc: false, mail: false, protection: false, common: false })
 function toggleSidebar() {
   sidebarOpen.value = !sidebarOpen.value
   if (!isMobile()) localStorage.setItem('scc-sidebar-open', String(sidebarOpen.value))
