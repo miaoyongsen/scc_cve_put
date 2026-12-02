@@ -18,7 +18,7 @@
           <n-button @click="reload">刷新</n-button>
           <n-button type="primary" @click="openCreate">新增资产</n-button>
         </div>
-        <input ref="importInput" type="file" hidden accept=".xls,.xlsx" @change="importFile"/>
+        <input ref="importInput" type="file" hidden accept=".xls,.xlsx,.xlsm,.csv,.tsv,.ods" @change="importFile"/>
       </div>
       <div class="filters">
         <n-input v-model:value="query" clearable placeholder="搜索项目、资产名称、DA No、URL" style="width:300px" @keyup.enter="search"/>
@@ -99,7 +99,7 @@ function saveBlob(data,name){const url=URL.createObjectURL(data);const a=documen
 async function downloadTemplate(){try{const r=await http.get('/template',{responseType:'blob'});saveBlob(r.data,'资产列表导入模板.xlsx')}catch(e){msg.error('模板下载失败')}}
 async function exportFile(){exporting.value=true;try{const r=await http.get('/export',{params:{q:query.value,test_status:filterStatus.value||''},responseType:'blob'});saveBlob(r.data,'资产列表.xlsx')}catch(e){msg.error('导出失败')}finally{exporting.value=false}}
 function chooseImport(){importInput.value?.click()}
-async function importFile(e){const file=e.target.files?.[0];e.target.value='';if(!file)return;if(!/\.(xls|xlsx)$/i.test(file.name)){msg.error('请选择.xls或.xlsx');return}if(file.size>8*1024*1024){msg.error('文件大小不能超过8MB');return}if(!confirm('确认导入 '+file.name+'？请检查文件中没有重复资产。'))return
+async function importFile(e){const file=e.target.files?.[0];e.target.value='';if(!file)return;if(!/\.(xls|xlsx|xlsm|csv|tsv|ods)$/i.test(file.name)){msg.error('支持xls、xlsx、xlsm、csv、tsv、ods');return}if(file.size>20*1024*1024){msg.error('文件不能超过20MB');return}if(!confirm('确认导入 '+file.name+'？请检查文件中没有重复资产。'))return
  importing.value=true;try{const body=new FormData();body.append('file',file);const r=await http.post('/import',body);importResult.value=r.data.data||{imported:0,errors:[]};resultVisible.value=true;if(r.data.code===0){msg.success('导入成功');page.value=1;reload()}else msg.warning('导入未通过校验')}catch(e){msg.error(e.response?.data?.detail||e.message)}finally{importing.value=false}}
 onMounted(reload)
 </script>
