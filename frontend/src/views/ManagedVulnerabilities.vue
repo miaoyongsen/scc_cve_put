@@ -2,7 +2,7 @@
   <div class="page">
     <n-space justify="space-between" align="center">
       <div><h2>漏洞列表</h2><n-text depth="3">日常安全审计漏洞台账，与 CVE 情报采集完全独立。</n-text></div>
-      <n-space><n-button @click="load">刷新</n-button><n-button type="primary" @click="startCreate">新增漏洞</n-button></n-space>
+      <n-space><n-button @click="downloadTemplate" :loading="downloading">模板导出</n-button><n-button @click="chooseImport" :loading="importing">批量导入</n-button><n-button @click="load">刷新</n-button><n-button type="primary" @click="startCreate">新增漏洞</n-button><input ref="importInput" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden @change="onImportFile"/></n-space>
     </n-space>
     <n-space style="margin:18px 0" align="center" wrap>
       <n-input v-model:value="search" clearable placeholder="搜索编号、漏洞标题、备注" style="width:270px" @keyup.enter="applyFilters"/>
@@ -13,6 +13,7 @@
     </n-space>
     <n-data-table :columns="columns" :data="items" :loading="loading" :row-key="r=>r.id" :pagination="false" :scroll-x="1050" :single-line="false" striped/>
     <n-space justify="end" style="margin-top:16px"><n-pagination :page="page" :page-size="20" :item-count="total" @update:page="changePage"/></n-space>
+    <n-modal v-model:show="importResultVisible" preset="card" title="批量导入结果" style="width:min(720px,95vw)"><n-alert :type="importResult.failed ? 'warning' : 'success'">成功：{{importResult.imported}} 条；失败：{{importResult.failed}} 条。{{importResult.failed ? '存在错误，本次未写入任何漏洞。' : '已完成导入。'}}</n-alert><n-data-table v-if="importResult.errors?.length" style="margin-top:16px" :columns="importErrorColumns" :data="importResult.errors" :pagination="{pageSize:10}"/></n-modal>
     <n-modal v-model:show="editVisible" preset="card" :title="editingId?'编辑漏洞':'新增漏洞'" style="width:min(870px,96vw);max-height:93vh;overflow-y:auto" @after-leave="revokeBlobs">
       <n-form label-placement="top">
         <n-form-item label="漏洞标题" required><n-input v-model:value="form.title" placeholder="请输入漏洞标题" maxlength="500" show-count/></n-form-item>
@@ -39,11 +40,13 @@
 <script setup>
 import {h,ref,nextTick,onMounted} from 'vue'
 import axios from 'axios'
-import {NButton,NDataTable,NForm,NFormItem,NFormItemGi,NGrid,NInput,NModal,NPagination,NSelect,NSpace,NTag,NText,useMessage} from 'naive-ui'
+import {NAlert,NButton,NDataTable,NForm,NFormItem,NFormItemGi,NGrid,NInput,NModal,NPagination,NSelect,NSpace,NTag,NText,useMessage} from 'naive-ui'
 const http=axios.create({baseURL:'/api/v1/vulnerability-management'})
 http.interceptors.request.use(cfg=>{cfg.headers.Authorization='Bearer '+(localStorage.getItem('token')||'');return cfg})
 const msg=useMessage()
 const items=ref([]),total=ref(0),page=ref(1),loading=ref(false),saving=ref(false),uploading=ref(false)
+const importInput=ref(null),importing=ref(false),downloading=ref(false),importResultVisible=ref(false),importResult=ref({imported:0,failed:0,errors:[]})
+const importErrorColumns=[{title:"Excel行号",key:"row",width:110},{title:"错误原因",key:"reason"}]
 const search=ref(''),severity=ref(null),status=ref(null)
 const editVisible=ref(false),editingId=ref(null),editor=ref(null),fileInput=ref(null)
 const blobPaths=new Map(),blobUrls=new Set()
@@ -63,6 +66,31 @@ const columns=[
    h(NButton,{type:'error',text:true,onClick:()=>remove(r)},()=> '删除')
  ])}
 ]
+async function downloadTemplate(){
+ downloading.value=true
+ try{
+   const r=await http.get("/import-template",{responseType:"blob"})
+   const url=URL.createObjectURL(r.data)
+   const a=document.createElement("a");a.href=url;a.download="漏洞管理_批量导入模板.xlsx";document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url)
+ }catch(e){msg.error(e.response?.data?.detail||"模板下载失败")}
+ finally{downloading.value=false}
+}
+function chooseImport(){importInput.value?.click()}
+async function onImportFile(e){
+ const file=e.target.files?.[0];e.target.value="";if(!file)return
+ if(!file.name.toLowerCase().endsWith(".xlsx")){msg.error("请选择.xlsx文件");return}
+ if(file.size>5*1024*1024){msg.error("Excel文件不能超过5MB");return}
+ if(!confirm("确认批量导入 "+file.name+" ？校验全部通过才会入库。"))return
+ importing.value=true
+ try{
+   const data=new FormData();data.append("file",file)
+   const r=await http.post("/import",data)
+   importResult.value=r.data.data||{imported:0,failed:0,errors:[]};importResultVisible.value=true
+   if(r.data.code===0){msg.success("成功导入 "+importResult.value.imported+" 条审计漏洞");page.value=1;await load()}
+   else msg.warning(r.data.message||"导入校验失败")
+ }catch(e){msg.error(e.response?.data?.detail||"导入失败")}
+ finally{importing.value=false}
+}
 async function load(){
  loading.value=true
  try{const response=await http.get('/findings',{params:{page:page.value,size:20,q:search.value,severity:severity.value||'',status:status.value||''}});items.value=response.data.data.list;total.value=response.data.data.total}
