@@ -11,6 +11,12 @@
       <label>Status:</label>
       <n-select v-model:value="sourceStatus" :options="eyStatusOptions" clearable placeholder="All Status" style="width:190px"/>
       <n-button class="search-button" @click="applyFilters">Search</n-button>
+      <div class="search-aux-actions">
+        <n-button size="small" :loading="downloading" @click="downloadTemplate">模板导出</n-button>
+        <n-button size="small" :loading="importing" @click="chooseImport">批量导入</n-button>
+        <n-button size="small" type="primary" @click="startCreate">新增漏洞</n-button>
+        <input ref="importInput" type="file" accept=".xls,.xlsx,.xlsm,.csv,.tsv,.ods" hidden @change="onImportFile"/>
+      </div>
     </section>
     <section class="statistics-panel">
       <h2><span class="stats-icon">▤</span> Vulnerability Statistics</h2>
@@ -27,13 +33,6 @@
           <n-input v-model:value="search" clearable placeholder="Search Finding / Project / Asset" style="width:290px" @keyup.enter="applyFilters"/>
           <n-button class="export-button" :loading="exporting" @click="exportRows">Export</n-button>
         </div>
-      </div>
-      <div class="ey-extra-actions">
-        <span class="ey-extra-caption">SCC 管理操作</span>
-        <n-button size="small" :loading="downloading" @click="downloadTemplate">模板导出</n-button>
-        <n-button size="small" :loading="importing" @click="chooseImport">批量导入</n-button>
-        <n-button size="small" type="primary" @click="startCreate">新增漏洞</n-button>
-        <input ref="importInput" type="file" accept=".xls,.xlsx,.xlsm,.csv,.tsv,.ods" hidden @change="onImportFile"/>
       </div>
       <n-data-table class="vuln-table" :columns="columns" :data="items" :loading="loading" :row-key="r=>r.id" :pagination="false" :remote="true" @update:sorter="onTableSorter" :scroll-x="2390" :single-line="false"/>
       <div class="pager"><span>共 {{total}} 条</span><n-pagination :page="page" :page-size="20" :item-count="total" @update:page="changePage"/></div>
@@ -156,12 +155,12 @@ const sortBy=ref("open_date"),sortOrder=ref("desc")
 const overview=ref({total:0,severities:{}})
 const project=ref(null),entity=ref(null),projectOptions=ref([]),entityOptions=ref([])
 const severityStats=computed(()=>[
+ {key:"严重",label:"Critical",value:Number(overview.value.severities?.["严重"]||0),color:"critical"},
  {key:"高危",label:"High",value:Number(overview.value.severities?.["高危"]||0),color:"high"},
  {key:"中危",label:"Medium",value:Number(overview.value.severities?.["中危"]||0),color:"medium"},
  {key:"低危",label:"Low",value:Number(overview.value.severities?.["低危"]||0),color:"low"},
- {key:"严重",label:"Critical",value:Number(overview.value.severities?.["严重"]||0),color:"critical"},
  {key:"未知",label:"Unknown",value:Number(overview.value.severities?.["未知"]||0),color:"unknown"}
-].filter(stat=>stat.key!=="严重"&&stat.key!=="未知"||stat.value>0))
+].filter(stat=>stat.key!=="未知"||stat.value>0))
 const stats=[{key:"total",label:"全部漏洞",filter:null},{key:"待分配",label:"待分配",filter:"待分配"},{key:"修复中",label:"修复中",filter:"修复中"},{key:"已修复",label:"已修复",filter:"已修复"},{key:"复测不通过",label:"复测不通过",filter:"复测不通过"}]
 const importInput=ref(null),importing=ref(false),downloading=ref(false),importResultVisible=ref(false),importResult=ref({imported:0,failed:0,errors:[]})
 const importErrorColumns=[{title:"Excel行号",key:"row",width:110},{title:"错误原因",key:"reason"}]
@@ -420,5 +419,7 @@ onMounted(refreshAll)
 .detail-note{white-space:pre-wrap;line-height:1.7}
 .finding-dialog-footer{display:flex;justify-content:flex-end;align-items:center;gap:12px;padding:14px 30px;border-top:1px solid #ddd;background:#fff;flex-shrink:0}
 @media(max-width:650px){.finding-dialog{width:96vw;max-height:94vh}.finding-dialog-body{padding:14px}.finding-section{padding:16px}.detail-grid{grid-template-columns:1fr}.detail-field.wide{grid-column:auto}.finding-dialog-head{font-size:20px}}
-.ey-extra-actions{display:flex;justify-content:flex-end;align-items:center;gap:8px;padding:10px 12px;background:#f9f9f9;border-left:1px solid #eee;border-right:1px solid #eee}.ey-extra-caption{font-size:12px;color:#888;margin-right:6px}
+.search-aux-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto}
+.search-aux-actions :deep(.n-button){white-space:nowrap}
+@media(max-width:1250px){.search-aux-actions{width:100%;justify-content:flex-end}}
 </style>
