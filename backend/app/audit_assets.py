@@ -61,6 +61,9 @@ class AssetInput(BaseModel):
     it_owner:str=Field(default="",max_length=240)
     business_owner:str=Field(default="",max_length=240)
 
+class BulkAssetDeleteInput(BaseModel):
+    ids:list[int]=Field(...,min_items=1,max_items=500)
+
 def dto(r):
     return {"id":r.id,**{key:getattr(r,key) for key in FIELDS},"created_at":r.created_at}
 
@@ -112,6 +115,16 @@ def delete_asset(asset_id:int):
         if row is None:raise HTTPException(404,"资产不存在")
         db.delete(row);db.commit()
     return {"code":0}
+
+@router.post("/bulk-delete")
+def bulk_delete_assets(body:BulkAssetDeleteInput):
+    """Delete the selected audit asset records in one transaction."""
+    selected_ids=list(dict.fromkeys(body.ids))
+    with Session(engine) as db:
+        rows=db.scalars(select(AuditAsset).where(AuditAsset.id.in_(selected_ids))).all()
+        for row in rows:db.delete(row)
+        db.commit()
+    return {"code":0,"data":{"deleted":len(rows),"selected":len(selected_ids)},"message":"deleted"}
 
 def xlsx_response(book,filename):
     buf=BytesIO();book.save(buf);buf.seek(0)
