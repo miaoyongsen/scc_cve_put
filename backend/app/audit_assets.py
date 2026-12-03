@@ -14,10 +14,10 @@ from .tabular_import import read_sheet_rows, detect_columns, stringify, MAX_BYTE
 
 router=APIRouter(prefix="/api/v1/audit-assets",dependencies=[Depends(auth)])
 COLUMNS=(
-    ("project","Project"),("asset_name","AssetName"),("entity","Entity"),
-    ("da_no","DA No"),("testing_type","Testing Type"),("application_url","Application URL"),
+    ("project","Project"),("asset_name","Asset Name"),("entity","Entity"),
+    ("da_no","Asset Number"),("testing_type","Test Type"),("application_url","Application URL"),
     ("network","Network"),("application_type","Application Type"),("complexity","Complexity"),
-    ("start_date","Start Date"),("end_date","End Date"),("test_status","Test Status"),
+    ("start_date","Start Time"),("end_date","End Time"),("test_status","Test Status"),
     ("it_owner","IT Owner"),("business_owner","Business Owner")
 )
 FIELDS=[key for key,_ in COLUMNS]
@@ -78,7 +78,7 @@ def list_assets(page:int=1,size:int=20,q:str="",test_status:str=""):
                  AuditAsset.da_no.ilike(needle),AuditAsset.application_url.ilike(needle)))
         if test_status:stmt=stmt.where(AuditAsset.test_status==test_status)
         total=db.scalar(select(func.count()).select_from(stmt.subquery()))
-        rows=db.scalars(stmt.order_by(AuditAsset.id.desc()).offset((page-1)*size).limit(size)).all()
+        rows=db.scalars(stmt.order_by(AuditAsset.id.asc()).offset((page-1)*size).limit(size)).all()
     return {"code":0,"data":{"total":total,"page":page,"size":size,"list":[dto(r) for r in rows]}}
 
 @router.get("/overview")
@@ -154,8 +154,8 @@ ASSET_ALIASES={
     "network":("Network","网络","网络类型","网络环境"),
     "application_type":("Application Type","应用类型","系统类型"),
     "complexity":("Complexity","复杂度"),
-    "start_date":("Start Date","开始日期","测试开始时间"),
-    "end_date":("End Date","结束日期","测试结束时间"),
+    "start_date":("Start Time","Start Date","开始时间","开始日期","测试开始时间"),
+    "end_date":("End Time","End Date","结束时间","结束日期","测试结束时间"),
     "test_status":("Test Status","测试状态","状态","进度"),
     "it_owner":("IT Owner","IT负责人","技术负责人"),
     "business_owner":("Business Owner","业务负责人"),
@@ -215,7 +215,7 @@ def export_assets(q:str="",test_status:str=""):
             stmt=stmt.where(or_(AuditAsset.asset_name.ilike(needle),AuditAsset.project.ilike(needle),
                      AuditAsset.da_no.ilike(needle),AuditAsset.application_url.ilike(needle)))
         if test_status:stmt=stmt.where(AuditAsset.test_status==test_status)
-        rows=db.scalars(stmt.order_by(AuditAsset.id.desc())).all()
+        rows=db.scalars(stmt.order_by(AuditAsset.id.asc())).all()
         book=workbook_template()
         sheet=book["Assets"]
         for r in rows:sheet.append([excel_safe(getattr(r,key)) for key in FIELDS])
