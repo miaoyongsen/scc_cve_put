@@ -2,10 +2,10 @@
   <div class="asset-page">
     <section class="asset-toolbar">
       <div class="asset-filter-row">
-        <n-input v-model:value="query" clearable placeholder="搜索项目、资产名称、Asset Number、URL" class="asset-query" @keyup.enter="search"/>
-        <n-select v-model:value="filterStatus" clearable :options="statusOptions" placeholder="测试状态" style="width:160px" @update:value="search"/>
+        <n-input v-model:value="query" clearable placeholder="搜索项目、资产名称、资产编号或应用地址" class="asset-query" @keyup.enter="search"/>
+        <n-select v-model:value="filterStatus" clearable :options="statusOptions" placeholder="全部测试状态" style="width:160px" @update:value="search"/>
         <n-button class="asset-search-button" @click="search">查询</n-button>
-        <n-button class="yellow-button" :loading="exporting" @click="exportFile">Export</n-button>
+        <n-button class="yellow-button" :loading="exporting" @click="exportFile">导出</n-button>
       </div>
       <div class="asset-action-row">
         <n-button size="small" @click="downloadTemplate">模板下载</n-button>
@@ -16,7 +16,7 @@
       <input ref="importInput" type="file" hidden accept=".xls,.xlsx,.xlsm,.csv,.tsv,.ods" @change="importFile"/>
     </section>
     <section class="overview">
-      <h2><span class="heading-icon">▤</span> Assets Overview</h2>
+      <h2><span class="heading-icon">▤</span> 资产统计</h2>
       <div class="metrics">
         <button v-for="m in summary" :key="m.label" class="metric" :class="{active:filterStatus===m.filter}" @click="chooseFilter(m.filter)">
           <strong>{{m.value}}</strong><span>{{m.label}}</span>
@@ -51,20 +51,20 @@ const http=axios.create({baseURL:'/api/v1/audit-assets'})
 http.interceptors.request.use(config=>{config.headers.Authorization='Bearer '+(localStorage.getItem('token')||'');return config})
 const msg=useMessage()
 const fields=[
- {key:'project',label:'Project'},
- {key:'asset_name',label:'Asset Name'},
- {key:'entity',label:'Entity'},
- {key:'da_no',label:'Asset Number'},
- {key:'testing_type',label:'Test Type'},
- {key:'application_url',label:'Application URL'},
- {key:'network',label:'Network'},
- {key:'application_type',label:'Application Type'},
- {key:'complexity',label:'Complexity'},
- {key:'start_date',label:'Start Time'},
- {key:'end_date',label:'End Time'},
- {key:'test_status',label:'Test Status'},
- {key:'it_owner',label:'IT Owner'},
- {key:'business_owner',label:'Business Owner'}
+ {key:'project',label:'项目'},
+ {key:'asset_name',label:'资产名称'},
+ {key:'entity',label:'实体'},
+ {key:'da_no',label:'资产编号'},
+ {key:'testing_type',label:'测试类型'},
+ {key:'application_url',label:'应用地址'},
+ {key:'network',label:'网络类型'},
+ {key:'application_type',label:'应用类型'},
+ {key:'complexity',label:'复杂度'},
+ {key:'start_date',label:'开始日期'},
+ {key:'end_date',label:'结束日期'},
+ {key:'test_status',label:'测试状态'},
+ {key:'it_owner',label:'IT负责人'},
+ {key:'business_owner',label:'业务负责人'}
 ]
 const empty=()=>Object.fromEntries(fields.map(field=>[field.key,field.key==='test_status'?'Received':'']))
 const form=ref(empty()),rows=ref([]),total=ref(0),page=ref(1),query=ref(''),filterStatus=ref(null)
@@ -73,20 +73,21 @@ const editVisible=ref(false),editingId=ref(null),importInput=ref(null),resultVis
 const importResult=ref({imported:0,errors:[]})
 const errorColumns=[{title:'行号',key:'row',width:100},{title:'错误原因',key:'reason'}]
 const summary=computed(()=>[
- {label:'Total',value:Object.values(statusCounts.value).reduce((a,b)=>a+Number(b||0),0),filter:null},
- ...['Received','Start','End'].map(s=>({label:s,value:statusCounts.value[s]||0,filter:s}))
+ {label:'总数',value:Object.values(statusCounts.value).reduce((a,b)=>a+Number(b||0),0),filter:null},
+ ...['Received','Start','End'].map(s=>({label:assetStatusDisplay[s]||s,value:statusCounts.value[s]||0,filter:s}))
 ])
-const statusOptions=computed(()=>Object.keys(statusCounts.value).map(v=>({label:v,value:v})))
+const assetStatusDisplay={Received:'已接收',Start:'测试开始',End:'测试结束'}
+const statusOptions=computed(()=>Object.keys(statusCounts.value).map(v=>({label:assetStatusDisplay[v]||v,value:v})))
 const columns=[
  ...fields.map(field=>({
    title:field.label,
    key:field.key,
    minWidth:field.key==='asset_name'?230:field.key==='project'?150:field.key==='application_url'?200:field.key==='business_owner'?150:120,
-   render:row=>field.key==='application_url'&&/^https?:\/\//.test(row[field.key]||'')
+   render:row=>field.key==='test_status'?assetStatusDisplay[row[field.key]]||row[field.key]||'—':field.key==='application_url'&&/^https?:\/\//.test(row[field.key]||'')
      ?h('a',{href:row[field.key],target:'_blank',rel:'noopener noreferrer'},row[field.key])
      :h('span',{style:'overflow-wrap:anywhere;white-space:pre-wrap'},row[field.key]||'—')
  })),
- {title:'Actions',key:'actions',width:125,fixed:'right',render:r=>h(NSpace,{size:10},()=>[
+ {title:'操作',key:'actions',width:125,fixed:'right',render:r=>h(NSpace,{size:10},()=>[
    h(NButton,{text:true,type:'primary',onClick:()=>openEdit(r)},()=> '编辑'),
    h(NButton,{text:true,type:'error',onClick:()=>remove(r)},()=> '删除')
  ])}
