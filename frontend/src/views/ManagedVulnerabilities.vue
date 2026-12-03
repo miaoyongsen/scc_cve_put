@@ -18,6 +18,7 @@
         <div class="search-aux-actions">
           <n-button size="small" :loading="downloading" @click="downloadTemplate">模板导出</n-button>
           <n-button size="small" :loading="importing" @click="chooseImport">批量导入</n-button>
+          <n-button size="small" type="error" :disabled="selectedRowKeys.length===0" :loading="deletingSelected" @click="bulkRemove">批量删除（{{selectedRowKeys.length}}）</n-button>
           <n-button size="small" type="primary" @click="startCreate">新增漏洞</n-button>
           <input ref="importInput" type="file" accept=".xls,.xlsx,.xlsm,.csv,.tsv,.ods" hidden @change="onImportFile"/>
         </div>
@@ -32,7 +33,7 @@
       </div>
     </section>
     <section class="details-panel">
-      <n-data-table class="vuln-table" :columns="columns" :data="items" :loading="loading" :row-key="r=>r.id" :pagination="false" :remote="true" @update:sorter="onTableSorter" :scroll-x="2390" :single-line="false"/>
+      <n-data-table class="vuln-table" :columns="columns" :data="items" :loading="loading" :row-key="r=>r.id" :checked-row-keys="selectedRowKeys" @update:checked-row-keys="handleCheckedRowKeysChange" :pagination="false" :remote="true" @update:sorter="onTableSorter" :scroll-x="2450" :single-line="false"/>
       <div class="pager"><span>共 {{total}} 条</span><n-pagination :page="page" :page-size="20" :item-count="total" @update:page="changePage"/></div>
     </section>
     <n-modal v-model:show="importResultVisible" preset="card" title="批量导入结果" style="width:min(720px,95vw)"><n-alert :type="importResult.failed ? 'warning' : 'success'">成功：{{importResult.imported}} 条；失败：{{importResult.failed}} 条。{{importResult.failed ? '存在错误，本次未写入任何漏洞。' : '已完成导入。'}}</n-alert><n-data-table v-if="importResult.errors?.length" style="margin-top:16px" :columns="importErrorColumns" :data="importResult.errors" :pagination="{pageSize:10}"/></n-modal>
@@ -149,6 +150,7 @@ const http=axios.create({baseURL:'/api/v1/vulnerability-management'})
 http.interceptors.request.use(cfg=>{cfg.headers.Authorization='Bearer '+(localStorage.getItem('token')||'');return cfg})
 const msg=useMessage()
 const items=ref([]),total=ref(0),page=ref(1),loading=ref(false),saving=ref(false),uploading=ref(false),exporting=ref(false)
+const selectedRowKeys=ref([]),deletingSelected=ref(false)
 const sortBy=ref("open_date"),sortOrder=ref("desc")
 const overview=ref({total:0,severities:{}})
 const project=ref(null),entity=ref(null),projectOptions=ref([]),entityOptions=ref([])
@@ -176,6 +178,7 @@ const eyStatusOptions=[{label:'未关闭',value:'Open'},{label:'已关闭',value
 const severityDisplay={'严重':'严重','高危':'高危','中危':'中危','低危':'低危','未知':'未知'}
 const sourceStatusDisplay={Open:'未关闭',Closed:'已关闭',Accepted:'已接受'}
 const columns=[
+ {type:'selection',width:48,fixed:'left'},
  {title:'项目',key:'project',sorter:'default',width:150,render:r=>r.project||'—'},
  {title:'实体',key:'entity',sorter:'default',width:100,render:r=>r.entity||'—'},
  {title:'漏洞名称',key:'title',sorter:'default',minWidth:265,render:r=>h('span',{class:'finding-name'},r.title)},
@@ -201,7 +204,7 @@ async function loadOverview(){
 async function loadFilters(){
  try{const r=await http.get("/filter-options",{params:{project:project.value||""}});projectOptions.value=r.data.data.projects.map(v=>({label:v,value:v}));entityOptions.value=r.data.data.entities.map(v=>({label:v,value:v}))}catch(e){msg.error("筛选项加载失败")}
 }
-function onProjectChanged(){entity.value=null;loadFilters()}
+function onProjectChanged(){selectedRowKeys.value=[];entity.value=null;loadFilters()}
 function refreshAll(){loadFilters();loadOverview();load()}
 function selectStat(next){workflowState.value=next;applyFilters()}
 function clearFilters(){search.value="";severity.value=null;status.value=null;workflowState.value=null;sourceStatus.value=null;project.value=null;entity.value=null;applyFilters()}
@@ -245,7 +248,7 @@ async function load(){
  catch(e){msg.error(e.response?.data?.detail||e.message)}
  finally{loading.value=false}
 }
-function applyFilters(){page.value=1;load();loadOverview()}
+function applyFilters(){selectedRowKeys.value=[];page.value=1;load();loadOverview()}
 function changePage(p){page.value=p;load()}
 function onTableSorter(sorter){
  const value=Array.isArray(sorter)?sorter.find(x=>x.order):sorter
@@ -368,9 +371,30 @@ async function save(){
  }catch(e){msg.error(e.response?.data?.detail||e.message)}
  finally{saving.value=false}
 }
+function handleCheckedRowKeysChange(keys){
+ const next=Array.from(new Set(keys))
+ if(next.length>500){selectedRowKeys.value=next.slice(0,500);msg.warning('批量删除最多选择500条漏洞');return}
+ selectedRowKeys.value=next
+}
+async function bulkRemove(){
+ const ids=[...selectedRowKeys.value]
+ if(!ids.length||deletingSelected.value)return
+ if(!confirm('确认批量删除已选中的 '+ids.length+' 条漏洞？此操作不可恢复，关联截图也会一并删除。'))return
+ deletingSelected.value=true
+ try{
+   const response=await http.post('/findings/bulk-delete',{ids})
+   const deleted=Number(response.data?.data?.deleted||0)
+   selectedRowKeys.value=[]
+   msg.success('已删除 '+deleted+' 条漏洞')
+   await load()
+   if(!items.value.length&&page.value>1){page.value--;await load()}
+   await loadOverview()
+ }catch(e){msg.error(e.response?.data?.detail||e.message)}
+ finally{deletingSelected.value=false}
+}
 async function remove(row){
  if(!confirm('确认删除审计漏洞 #'+row.id+'「'+row.title+'」？此操作不可恢复。'))return
- try{await http.delete('/findings/'+row.id);msg.success('已删除');if(items.value.length===1&&page.value>1)page.value--;await load();await loadOverview()}
+ try{await http.delete('/findings/'+row.id);selectedRowKeys.value=selectedRowKeys.value.filter(id=>id!==row.id);msg.success('已删除');if(items.value.length===1&&page.value>1)page.value--;await load();await loadOverview()}
  catch(e){msg.error(e.response?.data?.detail||e.message)}
 }
 onMounted(refreshAll)
