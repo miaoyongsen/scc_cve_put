@@ -2,7 +2,7 @@
   <div class="asset-page">
     <section class="asset-toolbar">
       <div class="asset-filter-row">
-        <n-input v-model:value="query" clearable placeholder="搜索项目、资产名称、DA No、URL" class="asset-query" @keyup.enter="search"/>
+        <n-input v-model:value="query" clearable placeholder="搜索项目、资产名称、Asset Number、URL" class="asset-query" @keyup.enter="search"/>
         <n-select v-model:value="filterStatus" clearable :options="statusOptions" placeholder="测试状态" style="width:160px" @update:value="search"/>
         <n-button class="asset-search-button" @click="search">查询</n-button>
         <n-button class="yellow-button" :loading="exporting" @click="exportFile">Export</n-button>
@@ -52,16 +52,16 @@ http.interceptors.request.use(config=>{config.headers.Authorization='Bearer '+(l
 const msg=useMessage()
 const fields=[
  {key:'project',label:'Project'},
- {key:'asset_name',label:'AssetName'},
+ {key:'asset_name',label:'Asset Name'},
  {key:'entity',label:'Entity'},
- {key:'da_no',label:'DA No'},
- {key:'testing_type',label:'Testing Type'},
+ {key:'da_no',label:'Asset Number'},
+ {key:'testing_type',label:'Test Type'},
  {key:'application_url',label:'Application URL'},
  {key:'network',label:'Network'},
  {key:'application_type',label:'Application Type'},
  {key:'complexity',label:'Complexity'},
- {key:'start_date',label:'Start Date'},
- {key:'end_date',label:'End Date'},
+ {key:'start_date',label:'Start Time'},
+ {key:'end_date',label:'End Time'},
  {key:'test_status',label:'Test Status'},
  {key:'it_owner',label:'IT Owner'},
  {key:'business_owner',label:'Business Owner'}
