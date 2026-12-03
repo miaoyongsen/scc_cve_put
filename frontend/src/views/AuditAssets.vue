@@ -10,6 +10,7 @@
       <div class="asset-action-row">
         <n-button size="small" @click="downloadTemplate">模板下载</n-button>
         <n-button size="small" @click="chooseImport" :loading="importing">批量导入</n-button>
+        <n-button size="small" type="error" :disabled="selectedRowKeys.length===0" :loading="deletingSelected" @click="bulkRemove">批量删除（{{selectedRowKeys.length}}）</n-button>
         <n-button size="small" @click="reload">刷新</n-button>
         <n-button size="small" type="primary" @click="openCreate">新增资产</n-button>
       </div>
@@ -24,7 +25,7 @@
       </div>
     </section>
     <section class="detail-card">
-      <n-data-table class="asset-table" :columns="columns" :data="rows" :loading="loading" :row-key="r=>r.id" :single-line="false" :pagination="false" :scroll-x="2300"/>
+      <n-data-table class="asset-table" :columns="columns" :data="rows" :loading="loading" :row-key="r=>r.id" :checked-row-keys="selectedRowKeys" @update:checked-row-keys="handleCheckedRowKeysChange" :single-line="false" :pagination="false" :scroll-x="2360"/>
       <div class="pager"><n-pagination :page="page" :page-size="20" :item-count="total" @update:page="changePage"/></div>
     </section>
     <n-modal v-model:show="editVisible" preset="card" :title="editingId?'编辑资产':'新增资产'" style="width:min(970px,96vw);max-height:92vh;overflow:auto">
@@ -69,6 +70,7 @@ const fields=[
 const empty=()=>Object.fromEntries(fields.map(field=>[field.key,field.key==='test_status'?'Received':'']))
 const form=ref(empty()),rows=ref([]),total=ref(0),page=ref(1),query=ref(''),filterStatus=ref(null)
 const statusCounts=ref({}),loading=ref(false),saving=ref(false),importing=ref(false),exporting=ref(false)
+const selectedRowKeys=ref([]),deletingSelected=ref(false)
 const editVisible=ref(false),editingId=ref(null),importInput=ref(null),resultVisible=ref(false)
 const importResult=ref({imported:0,errors:[]})
 const errorColumns=[{title:'行号',key:'row',width:100},{title:'错误原因',key:'reason'}]
@@ -79,6 +81,7 @@ const summary=computed(()=>[
 const assetStatusDisplay={Received:'已接收',Start:'测试开始',End:'测试结束'}
 const statusOptions=computed(()=>Object.keys(statusCounts.value).map(v=>({label:assetStatusDisplay[v]||v,value:v})))
 const columns=[
+ {type:'selection',width:48,fixed:'left'},
  ...fields.map(field=>({
    title:field.label,
    key:field.key,
@@ -96,12 +99,14 @@ async function load(){loading.value=true;try{const r=await http.get('',{params:{
 async function loadOverview(){try{statusCounts.value=(await http.get('/overview')).data.data.statuses||{}}catch(e){msg.error('资产统计加载失败')}}
 function reload(){load();loadOverview()}
 function chooseFilter(s){filterStatus.value=s;search()}
-function search(){page.value=1;load()}
+function search(){selectedRowKeys.value=[];page.value=1;load()}
 function changePage(p){page.value=p;load()}
 function openCreate(){editingId.value=null;form.value=empty();editVisible.value=true}
 function openEdit(row){editingId.value=row.id;form.value=Object.fromEntries(fields.map(f=>[f.key,row[f.key]||'']));editVisible.value=true}
 async function save(){saving.value=true;try{if(editingId.value)await http.put('/item/'+editingId.value,form.value);else await http.post('',form.value);msg.success('保存成功');editVisible.value=false;reload()}catch(e){msg.error(e.response?.data?.detail||e.message)}finally{saving.value=false}}
-async function remove(row){if(!confirm('确定删除资产 '+row.asset_name+'？'))return;try{await http.delete('/item/'+row.id);msg.success('已删除');reload()}catch(e){msg.error(e.response?.data?.detail||e.message)}}
+function handleCheckedRowKeysChange(keys){const next=Array.from(new Set(keys));if(next.length>500){selectedRowKeys.value=next.slice(0,500);msg.warning('批量删除最多选择500条资产');return}selectedRowKeys.value=next}
+async function bulkRemove(){const ids=[...selectedRowKeys.value];if(!ids.length||deletingSelected.value)return;if(!confirm('确认批量删除已选中的 '+ids.length+' 条资产？此操作不可恢复。'))return;deletingSelected.value=true;try{const r=await http.post('/bulk-delete',{ids});const deleted=Number(r.data?.data?.deleted||0);selectedRowKeys.value=[];msg.success('已删除 '+deleted+' 条资产');await load();if(!rows.value.length&&page.value>1){page.value--;await load()}await loadOverview()}catch(e){msg.error(e.response?.data?.detail||e.message)}finally{deletingSelected.value=false}}
+async function remove(row){if(!confirm('确定删除资产 '+row.asset_name+'？'))return;try{await http.delete('/item/'+row.id);selectedRowKeys.value=selectedRowKeys.value.filter(id=>id!==row.id);msg.success('已删除');reload()}catch(e){msg.error(e.response?.data?.detail||e.message)}}
 function saveBlob(data,name){const url=URL.createObjectURL(data);const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500)}
 async function downloadTemplate(){try{const r=await http.get('/template',{responseType:'blob'});saveBlob(r.data,'资产列表导入模板.xlsx')}catch(e){msg.error('模板下载失败')}}
 async function exportFile(){exporting.value=true;try{const r=await http.get('/export',{params:{q:query.value,test_status:filterStatus.value||''},responseType:'blob'});saveBlob(r.data,'资产列表.xlsx')}catch(e){msg.error('导出失败')}finally{exporting.value=false}}
