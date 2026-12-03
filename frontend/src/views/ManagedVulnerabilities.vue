@@ -63,7 +63,7 @@
             <h3>风险与状态</h3>
             <div class="detail-grid">
               <div class="detail-field"><span>最新等级</span><p>{{severityDisplay[viewRecord.severity]||viewRecord.severity||'—'}}</p></div>
-              <div class="detail-field"><span>原平台状态</span><p>{{viewRecord.source_status||'—'}}</p></div>
+              <div class="detail-field"><span>原平台状态</span><p>{{sourceStatusDisplay[viewRecord.source_status]||viewRecord.source_status||'—'}}</p></div>
               <div class="detail-field"><span>存续天数</span><p>{{viewRecord.aging_days??'—'}}</p></div>
               <div class="detail-field"><span>是否修复</span><p>{{viewRecord.status||'—'}}</p></div>
               <div class="detail-field"><span>SCC 内部处置状态</span><p>{{viewRecord.workflow_state||'待分配'}}</p></div>
@@ -130,7 +130,7 @@
           <n-form-item-gi label="业务负责人"><n-input v-model:value="form.business_owner"/></n-form-item-gi>
           <n-form-item-gi label="发现日期"><n-input v-model:value="form.open_date" placeholder="年-月-日"/></n-form-item-gi>
           <n-form-item-gi label="关闭日期"><n-input v-model:value="form.closed_date" placeholder="年-月-日"/></n-form-item-gi>
-          <n-form-item-gi label="原平台状态"><n-input v-model:value="form.source_status" placeholder="请选择原平台状态"/></n-form-item-gi>
+          <n-form-item-gi label="原平台状态"><n-select v-model:value="form.source_status" :options="eyStatusOptions" clearable placeholder="请选择原平台状态"/></n-form-item-gi>
           <n-form-item-gi label="CWE名称"><n-input v-model:value="form.cwe_title"/></n-form-item-gi>
         </n-grid>
         <n-form-item label="漏洞描述"><n-input v-model:value="form.description" type="textarea" :autosize="{minRows:2,maxRows:8}"/></n-form-item>
