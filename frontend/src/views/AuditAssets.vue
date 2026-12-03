@@ -1,5 +1,20 @@
 <template>
   <div class="asset-page">
+    <section class="asset-toolbar">
+      <div class="asset-filter-row">
+        <n-input v-model:value="query" clearable placeholder="搜索项目、资产名称、DA No、URL" class="asset-query" @keyup.enter="search"/>
+        <n-select v-model:value="filterStatus" clearable :options="statusOptions" placeholder="测试状态" style="width:160px" @update:value="search"/>
+        <n-button class="asset-search-button" @click="search">查询</n-button>
+        <n-button class="yellow-button" :loading="exporting" @click="exportFile">Export</n-button>
+      </div>
+      <div class="asset-action-row">
+        <n-button size="small" @click="downloadTemplate">模板下载</n-button>
+        <n-button size="small" @click="chooseImport" :loading="importing">批量导入</n-button>
+        <n-button size="small" @click="reload">刷新</n-button>
+        <n-button size="small" type="primary" @click="openCreate">新增资产</n-button>
+      </div>
+      <input ref="importInput" type="file" hidden accept=".xls,.xlsx,.xlsm,.csv,.tsv,.ods" @change="importFile"/>
+    </section>
     <section class="overview">
       <h2><span class="heading-icon">▤</span> Assets Overview</h2>
       <div class="metrics">
@@ -9,31 +24,9 @@
       </div>
     </section>
     <section class="detail-card">
-      <div class="table-header">
-        <div><h2>Assets Details</h2></div>
-        <div class="actions">
-          <n-button class="yellow-button" :loading="exporting" @click="exportFile">Export</n-button>
-
-        </div>
-        <input ref="importInput" type="file" hidden accept=".xls,.xlsx,.xlsm,.csv,.tsv,.ods" @change="importFile"/>
-      </div>
-      <div class="asset-secondary-actions">
-        <span>SCC 管理操作</span>
-        <n-button size="small" @click="downloadTemplate">模板下载</n-button>
-        <n-button size="small" @click="chooseImport" :loading="importing">批量导入</n-button>
-        <n-button size="small" @click="reload">刷新</n-button>
-        <n-button size="small" type="primary" @click="openCreate">新增资产</n-button>
-      </div>
-      <div class="filters">
-        <n-input v-model:value="query" clearable placeholder="搜索项目、资产名称、DA No、URL" style="width:300px" @keyup.enter="search"/>
-        <n-select v-model:value="filterStatus" clearable :options="statusOptions" placeholder="测试状态" style="width:150px" @update:value="search"/>
-        <n-button @click="search">查询</n-button>
-        <n-text depth="3">共 {{total}} 条资产</n-text>
-      </div>
-      <n-data-table class="asset-table" :columns="columns" :data="rows" :loading="loading" :row-key="r=>r.id" :single-line="false" :pagination="false" :scroll-x="1820"/>
+      <n-data-table class="asset-table" :columns="columns" :data="rows" :loading="loading" :row-key="r=>r.id" :single-line="false" :pagination="false" :scroll-x="2300"/>
       <div class="pager"><n-pagination :page="page" :page-size="20" :item-count="total" @update:page="changePage"/></div>
     </section>
-
     <n-modal v-model:show="editVisible" preset="card" :title="editingId?'编辑资产':'新增资产'" style="width:min(970px,96vw);max-height:92vh;overflow:auto">
       <n-form label-placement="top">
         <n-grid cols="1 s:2 m:3" responsive="screen" :x-gap="15">
@@ -126,14 +119,15 @@ onMounted(reload)
 .metric strong{font-size:58px;display:block;padding:23px 8px;font-weight:760}
 .metric span{background:#e0e0e0;font-size:15px;font-weight:700;display:block;padding:12px}
 .metric:hover,.metric.active{box-shadow:inset 0 0 0 2px #cacaca}
-.table-header{background:#828282;color:white;border-radius:9px 9px 0 0;padding:13px 18px;display:flex;align-items:center;justify-content:space-between;gap:15px;flex-wrap:wrap}
-.table-header h2{font-size:23px;margin:0}.table-header small{font-size:13px;font-weight:400;margin-left:8px}
-.actions{display:flex;flex-wrap:wrap;gap:8px}.yellow-button{background:#ffe500!important;border-color:#ffe500!important;color:#252525!important;font-weight:700}
-.filters{display:flex;flex-wrap:wrap;align-items:center;gap:9px;background:#fafafa;padding:16px 12px}
+.asset-toolbar{background:#fff;border:1px solid #e5e5e5;border-radius:12px;padding:16px 20px;margin:0 0 24px;display:flex;flex-direction:column;gap:12px;box-shadow:0 3px 12px #0000000d}
+.asset-filter-row,.asset-action-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.asset-query{width:min(360px,100%);min-width:220px;flex:0 1 360px}
+.asset-search-button{min-width:88px}
+.asset-action-row{justify-content:flex-end}
+.yellow-button{background:#ffe500!important;border-color:#ffe500!important;color:#252525!important;font-weight:700}
 .asset-table :deep(.n-data-table-th){background:#e0e0e0!important;font-weight:700!important;color:#333!important}
 .asset-table :deep(.n-data-table-td){padding:14px 11px!important;vertical-align:top!important}
 .pager{display:flex;justify-content:flex-end;margin-top:18px}
 @media(max-width:960px){.asset-page{padding:13px}.overview,.detail-card{padding:14px}.metrics{gap:12px}.metric strong{font-size:39px}}
 @media(max-width:540px){.metrics{grid-template-columns:repeat(2,minmax(110px,1fr))}}
-.asset-secondary-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;padding:9px 12px;background:#f9f9f9}.asset-secondary-actions span{font-size:12px;color:#888;margin-right:6px}
 </style>
