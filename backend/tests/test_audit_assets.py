@@ -33,6 +33,17 @@ def test_asset_crud_and_overview_without_cve(database):
     with Session(database) as db:
         assert db.scalars(select(core.Vulnerability)).all()==[]
 
+def test_bulk_delete_assets_only_removes_selected_assets(database):
+    first=assets.create_asset(assets.AssetInput(asset_name="资产一"))["data"]
+    second=assets.create_asset(assets.AssetInput(asset_name="资产二"))["data"]
+    result=assets.bulk_delete_assets(assets.BulkAssetDeleteInput(ids=[first["id"],first["id"],second["id"]]))
+    assert result["data"]["deleted"]==2
+    assert result["data"]["selected"]==2
+    assert assets.list_assets()["data"]["total"]==0
+    with Session(database) as db:
+        assert db.scalars(select(core.Vulnerability)).all()==[]
+
+
 def test_import_asset_spreadsheet_and_validate_atomically(database):
     wb=Workbook()
     ws=wb.active
