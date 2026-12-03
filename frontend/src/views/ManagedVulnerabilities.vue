@@ -2,19 +2,19 @@
   <div class="audit-shell">
     <section class="search-panel">
       <div class="filter-row">
-        <label>Project:</label>
-        <n-select v-model:value="project" :options="projectOptions" clearable placeholder="All Project" style="width:190px" @update:value="onProjectChanged"/>
-        <label>Entity:</label>
-        <n-select v-model:value="entity" :options="entityOptions" clearable placeholder="All Entity" style="width:185px"/>
-        <label>Severity:</label>
-        <n-select v-model:value="severity" :options="severityOptions" clearable placeholder="All Severity" style="width:180px"/>
-        <label>Status:</label>
-        <n-select v-model:value="sourceStatus" :options="eyStatusOptions" clearable placeholder="All Status" style="width:190px"/>
+        <label>项目：</label>
+        <n-select v-model:value="project" :options="projectOptions" clearable placeholder="全部项目" style="width:190px" @update:value="onProjectChanged"/>
+        <label>实体：</label>
+        <n-select v-model:value="entity" :options="entityOptions" clearable placeholder="全部实体" style="width:185px"/>
+        <label>漏洞等级：</label>
+        <n-select v-model:value="severity" :options="severityOptions" clearable placeholder="全部等级" style="width:180px"/>
+        <label>原平台状态：</label>
+        <n-select v-model:value="sourceStatus" :options="eyStatusOptions" clearable placeholder="全部状态" style="width:190px"/>
       </div>
       <div class="action-row">
-        <n-input v-model:value="search" clearable placeholder="Search Finding / Project / Asset" class="keyword-search" @keyup.enter="applyFilters"/>
-        <n-button class="search-button" @click="applyFilters">Search</n-button>
-        <n-button class="export-button" :loading="exporting" @click="exportRows">Export</n-button>
+        <n-input v-model:value="search" clearable placeholder="搜索漏洞名称、项目或资产" class="keyword-search" @keyup.enter="applyFilters"/>
+        <n-button class="search-button" @click="applyFilters">查询</n-button>
+        <n-button class="export-button" :loading="exporting" @click="exportRows">导出</n-button>
         <div class="search-aux-actions">
           <n-button size="small" :loading="downloading" @click="downloadTemplate">模板导出</n-button>
           <n-button size="small" :loading="importing" @click="chooseImport">批量导入</n-button>
@@ -24,7 +24,7 @@
       </div>
     </section>
     <section class="statistics-panel">
-      <h2><span class="stats-icon">▤</span> Vulnerability Statistics</h2>
+      <h2><span class="stats-icon">▤</span> 漏洞统计</h2>
       <div class="stats-tiles">
         <button v-for="stat in severityStats" :key="stat.key" class="severity-tile" @click="severity=stat.key;applyFilters()">
           <strong :class="stat.color">{{stat.value}}</strong><span>{{stat.label}}</span>
@@ -37,59 +37,59 @@
     </section>
     <n-modal v-model:show="importResultVisible" preset="card" title="批量导入结果" style="width:min(720px,95vw)"><n-alert :type="importResult.failed ? 'warning' : 'success'">成功：{{importResult.imported}} 条；失败：{{importResult.failed}} 条。{{importResult.failed ? '存在错误，本次未写入任何漏洞。' : '已完成导入。'}}</n-alert><n-data-table v-if="importResult.errors?.length" style="margin-top:16px" :columns="importErrorColumns" :data="importResult.errors" :pagination="{pageSize:10}"/></n-modal>
     <n-modal v-model:show="viewVisible" :mask-closable="true" @after-leave="closeDetailImages">
-      <div class="finding-dialog" role="dialog" aria-label="Finding Details">
-        <div class="finding-dialog-head"><span>Finding Details</span><button class="detail-close" type="button" aria-label="关闭详情" @click="viewVisible=false">×</button></div>
+      <div class="finding-dialog" role="dialog" aria-label="漏洞详情">
+        <div class="finding-dialog-head"><span>漏洞详情</span><button class="detail-close" type="button" aria-label="关闭详情" @click="viewVisible=false">×</button></div>
         <div v-if="viewRecord" class="finding-dialog-body">
           <section class="finding-section">
-            <h3>Finding Overview</h3>
+            <h3>漏洞概览</h3>
             <div class="detail-grid">
-              <div class="detail-field wide"><span>Finding Name</span><p>{{viewRecord.title||'—'}}</p></div>
-              <div class="detail-field"><span>Project</span><p>{{viewRecord.project||'—'}}</p></div>
-              <div class="detail-field"><span>Entity</span><p>{{viewRecord.entity||'—'}}</p></div>
+              <div class="detail-field wide"><span>漏洞名称</span><p>{{viewRecord.title||'—'}}</p></div>
+              <div class="detail-field"><span>所属项目</span><p>{{viewRecord.project||'—'}}</p></div>
+              <div class="detail-field"><span>实体</span><p>{{viewRecord.entity||'—'}}</p></div>
             </div>
           </section>
           <section class="finding-section">
-            <h3>Asset Context</h3>
+            <h3>资产信息</h3>
             <div class="detail-grid">
-              <div class="detail-field"><span>Asset Name</span><p>{{viewRecord.asset_context?.asset_name||viewRecord.asset_name||'—'}}</p></div>
-              <div class="detail-field"><span>Asset Number</span><p>{{viewRecord.asset_context?.da_no||viewRecord.da_no||'—'}}</p></div>
-              <div class="detail-field"><span>Testing Type</span><p>{{viewRecord.asset_context?.testing_type||viewRecord.testing_type||'—'}}</p></div>
-              <div class="detail-field"><span>Network</span><p>{{viewRecord.asset_context?.network||viewRecord.network||'—'}}</p></div>
-              <div class="detail-field"><span>IT Owner</span><p>{{viewRecord.asset_context?.it_owner||'—'}}</p></div>
-              <div class="detail-field"><span>Business Owner</span><p>{{viewRecord.asset_context?.business_owner||'—'}}</p></div>
+              <div class="detail-field"><span>资产名称</span><p>{{viewRecord.asset_context?.asset_name||viewRecord.asset_name||'—'}}</p></div>
+              <div class="detail-field"><span>资产编号</span><p>{{viewRecord.asset_context?.da_no||viewRecord.da_no||'—'}}</p></div>
+              <div class="detail-field"><span>测试类型</span><p>{{viewRecord.asset_context?.testing_type||viewRecord.testing_type||'—'}}</p></div>
+              <div class="detail-field"><span>网络类型</span><p>{{viewRecord.asset_context?.network||viewRecord.network||'—'}}</p></div>
+              <div class="detail-field"><span>IT负责人</span><p>{{viewRecord.asset_context?.it_owner||'—'}}</p></div>
+              <div class="detail-field"><span>业务负责人</span><p>{{viewRecord.asset_context?.business_owner||'—'}}</p></div>
             </div>
           </section>
           <section class="finding-section">
-            <h3>Risk and Status</h3>
+            <h3>风险与状态</h3>
             <div class="detail-grid">
-              <div class="detail-field"><span>Latest Severity</span><p>{{severityDisplay[viewRecord.severity]||viewRecord.severity||'—'}}</p></div>
-              <div class="detail-field"><span>Status (EY)</span><p>{{viewRecord.source_status||'—'}}</p></div>
-              <div class="detail-field"><span>Aging Day</span><p>{{viewRecord.aging_days??'—'}}</p></div>
+              <div class="detail-field"><span>最新等级</span><p>{{severityDisplay[viewRecord.severity]||viewRecord.severity||'—'}}</p></div>
+              <div class="detail-field"><span>原平台状态</span><p>{{viewRecord.source_status||'—'}}</p></div>
+              <div class="detail-field"><span>存续天数</span><p>{{viewRecord.aging_days??'—'}}</p></div>
               <div class="detail-field"><span>是否修复</span><p>{{viewRecord.status||'—'}}</p></div>
               <div class="detail-field"><span>SCC 内部处置状态</span><p>{{viewRecord.workflow_state||'待分配'}}</p></div>
             </div>
           </section>
           <section class="finding-section">
-            <h3>Dates</h3>
+            <h3>日期信息</h3>
             <div class="detail-grid">
-              <div class="detail-field"><span>Open Date</span><p>{{formatDetailDate(viewRecord.open_date)}}</p></div>
-              <div class="detail-field"><span>Closed Date</span><p>{{formatDetailDate(viewRecord.closed_date)}}</p></div>
+              <div class="detail-field"><span>发现日期</span><p>{{formatDetailDate(viewRecord.open_date)}}</p></div>
+              <div class="detail-field"><span>关闭日期</span><p>{{formatDetailDate(viewRecord.closed_date)}}</p></div>
             </div>
           </section>
           <section v-if="viewRecord.cvss_score||viewRecord.cvss_vector||viewRecord.cwe_title" class="finding-section">
-            <h3>Technical Risk / 技术风险</h3>
+            <h3>技术风险</h3>
             <div class="detail-grid">
-              <div class="detail-field"><span>CVSS Version</span><p>{{viewRecord.cvss_version||'—'}}</p></div>
-              <div class="detail-field"><span>CVSS Score</span><p>{{viewRecord.cvss_score||'—'}}</p></div>
-              <div class="detail-field"><span>CVSS Vector</span><p>{{viewRecord.cvss_vector||'—'}}</p></div>
-              <div class="detail-field"><span>CWE Title</span><p>{{viewRecord.cwe_title||'—'}}</p></div>
+              <div class="detail-field"><span>CVSS版本</span><p>{{viewRecord.cvss_version||'—'}}</p></div>
+              <div class="detail-field"><span>CVSS评分</span><p>{{viewRecord.cvss_score||'—'}}</p></div>
+              <div class="detail-field"><span>CVSS向量</span><p>{{viewRecord.cvss_vector||'—'}}</p></div>
+              <div class="detail-field"><span>CWE名称</span><p>{{viewRecord.cwe_title||'—'}}</p></div>
             </div>
           </section>
           <section v-if="viewRecord.description" class="finding-section">
-            <h3>Description / 漏洞描述</h3><div class="detail-note">{{viewRecord.description}}</div>
+            <h3>漏洞描述</h3><div class="detail-note">{{viewRecord.description}}</div>
           </section>
           <section v-if="viewRecord.recommendation" class="finding-section">
-            <h3>Recommendation / 修复建议</h3><div class="detail-note">{{viewRecord.recommendation}}</div>
+            <h3>修复建议</h3><div class="detail-note">{{viewRecord.recommendation}}</div>
           </section>
           <section v-if="viewRecord.details" class="finding-section">
             <h3>漏洞详情</h3><div class="detail-rich" v-html="viewDetailsHtml"></div>
@@ -98,20 +98,20 @@
             <h3>备注</h3><div class="detail-note">{{viewRecord.remark}}</div>
           </section>
         </div>
-        <div class="finding-dialog-footer"><n-button @click="viewVisible=false">Cancel</n-button><n-button type="primary" :disabled="!viewRecord" @click="editFromDetails">编辑漏洞</n-button></div>
+        <div class="finding-dialog-footer"><n-button @click="viewVisible=false">取消</n-button><n-button type="primary" :disabled="!viewRecord" @click="editFromDetails">编辑漏洞</n-button></div>
       </div>
     </n-modal>
     <n-modal v-model:show="editVisible" preset="card" :title="editingId?'编辑漏洞':'新增漏洞'" style="width:min(870px,96vw);max-height:93vh;overflow-y:auto" @after-leave="revokeBlobs">
       <n-form label-placement="top">
         <n-form-item label="漏洞标题" required><n-input v-model:value="form.title" placeholder="请输入漏洞标题" maxlength="500" show-count/></n-form-item>
         <n-grid :cols="2" :x-gap="16">
-          <n-form-item-gi label="Project 项目"><n-input v-model:value="form.project" placeholder="所属项目"/></n-form-item-gi>
-          <n-form-item-gi label="Entity 实体"><n-input v-model:value="form.entity" placeholder="实体"/></n-form-item-gi>
-          <n-form-item-gi label="Asset Name 资产名称"><n-input v-model:value="form.asset_name" placeholder="资产名称"/></n-form-item-gi>
-          <n-form-item-gi label="DA No 资产编号"><n-input v-model:value="form.da_no" placeholder="资产编号"/></n-form-item-gi>
-          <n-form-item-gi label="Testing Type 测试类型"><n-input v-model:value="form.testing_type" placeholder="Pentest_Go-live"/></n-form-item-gi>
-          <n-form-item-gi label="Network 网络"><n-input v-model:value="form.network" placeholder="Internal / Internet-facing"/></n-form-item-gi>
-          <n-form-item-gi label="Latest Severity 等级"><n-select v-model:value="form.severity" :options="severityOptions"/></n-form-item-gi>
+          <n-form-item-gi label="所属项目"><n-input v-model:value="form.project" placeholder="请输入项目名称"/></n-form-item-gi>
+          <n-form-item-gi label="实体"><n-input v-model:value="form.entity" placeholder="请输入实体"/></n-form-item-gi>
+          <n-form-item-gi label="资产名称"><n-input v-model:value="form.asset_name" placeholder="请输入资产名称"/></n-form-item-gi>
+          <n-form-item-gi label="资产编号"><n-input v-model:value="form.da_no" placeholder="请输入资产编号"/></n-form-item-gi>
+          <n-form-item-gi label="测试类型"><n-input v-model:value="form.testing_type" placeholder="请输入测试类型"/></n-form-item-gi>
+          <n-form-item-gi label="网络类型"><n-input v-model:value="form.network" placeholder="例如：内网、互联网"/></n-form-item-gi>
+          <n-form-item-gi label="漏洞等级"><n-select v-model:value="form.severity" :options="severityOptions"/></n-form-item-gi>
           <n-form-item-gi label="漏洞状态"><n-select v-model:value="form.workflow_state" :options="workflowOptions"/></n-form-item-gi>
           <n-form-item-gi span="2" label="是否修复"><n-select v-model:value="form.status" :options="statusOptions"/></n-form-item-gi>
         </n-grid>
@@ -126,15 +126,15 @@
           </div>
         </n-form-item>
         <n-grid :cols="2" :x-gap="16">
-          <n-form-item-gi label="IT Owner"><n-input v-model:value="form.it_owner"/></n-form-item-gi>
-          <n-form-item-gi label="Business Owner"><n-input v-model:value="form.business_owner"/></n-form-item-gi>
-          <n-form-item-gi label="Open Date"><n-input v-model:value="form.open_date" placeholder="YYYY-MM-DD"/></n-form-item-gi>
-          <n-form-item-gi label="Closed Date"><n-input v-model:value="form.closed_date" placeholder="YYYY-MM-DD"/></n-form-item-gi>
-          <n-form-item-gi label="EY Status (原平台状态)"><n-input v-model:value="form.source_status" placeholder="Open / Closed / Accepted"/></n-form-item-gi>
-          <n-form-item-gi label="CWE Title"><n-input v-model:value="form.cwe_title"/></n-form-item-gi>
+          <n-form-item-gi label="IT负责人"><n-input v-model:value="form.it_owner"/></n-form-item-gi>
+          <n-form-item-gi label="业务负责人"><n-input v-model:value="form.business_owner"/></n-form-item-gi>
+          <n-form-item-gi label="发现日期"><n-input v-model:value="form.open_date" placeholder="年-月-日"/></n-form-item-gi>
+          <n-form-item-gi label="关闭日期"><n-input v-model:value="form.closed_date" placeholder="年-月-日"/></n-form-item-gi>
+          <n-form-item-gi label="原平台状态"><n-input v-model:value="form.source_status" placeholder="请选择原平台状态"/></n-form-item-gi>
+          <n-form-item-gi label="CWE名称"><n-input v-model:value="form.cwe_title"/></n-form-item-gi>
         </n-grid>
-        <n-form-item label="Description / 漏洞描述"><n-input v-model:value="form.description" type="textarea" :autosize="{minRows:2,maxRows:8}"/></n-form-item>
-        <n-form-item label="Recommendation / 修复建议"><n-input v-model:value="form.recommendation" type="textarea" :autosize="{minRows:2,maxRows:8}"/></n-form-item>
+        <n-form-item label="漏洞描述"><n-input v-model:value="form.description" type="textarea" :autosize="{minRows:2,maxRows:8}"/></n-form-item>
+        <n-form-item label="修复建议"><n-input v-model:value="form.recommendation" type="textarea" :autosize="{minRows:2,maxRows:8}"/></n-form-item>
         <n-form-item label="备注"><n-input v-model:value="form.remark" type="textarea" :autosize="{minRows:2,maxRows:8}" maxlength="10000" placeholder="修复进度、复测结果等"/></n-form-item>
       </n-form>
       <n-space justify="end"><n-button @click="editVisible=false">取消</n-button><n-button type="primary" :loading="saving||uploading" :disabled="!form.title.trim()||uploading" @click="save">保存</n-button></n-space>
@@ -153,11 +153,11 @@ const sortBy=ref("open_date"),sortOrder=ref("desc")
 const overview=ref({total:0,severities:{}})
 const project=ref(null),entity=ref(null),projectOptions=ref([]),entityOptions=ref([])
 const severityStats=computed(()=>[
- {key:"严重",label:"Critical",value:Number(overview.value.severities?.["严重"]||0),color:"critical"},
- {key:"高危",label:"High",value:Number(overview.value.severities?.["高危"]||0),color:"high"},
- {key:"中危",label:"Medium",value:Number(overview.value.severities?.["中危"]||0),color:"medium"},
- {key:"低危",label:"Low",value:Number(overview.value.severities?.["低危"]||0),color:"low"},
- {key:"未知",label:"Unknown",value:Number(overview.value.severities?.["未知"]||0),color:"unknown"}
+ {key:"严重",label:"严重", value:Number(overview.value.severities?.["严重"]||0),color:"critical"},
+ {key:"高危",label:"高危", value:Number(overview.value.severities?.["高危"]||0),color:"high"},
+ {key:"中危",label:"中危", value:Number(overview.value.severities?.["中危"]||0),color:"medium"},
+ {key:"低危",label:"低危", value:Number(overview.value.severities?.["低危"]||0),color:"low"},
+ {key:"未知",label:"未知", value:Number(overview.value.severities?.["未知"]||0),color:"unknown"}
 ].filter(stat=>stat.key!=="未知"||stat.value>0))
 const stats=[{key:"total",label:"全部漏洞",filter:null},{key:"待分配",label:"待分配",filter:"待分配"},{key:"修复中",label:"修复中",filter:"修复中"},{key:"已修复",label:"已修复",filter:"已修复"},{key:"复测不通过",label:"复测不通过",filter:"复测不通过"}]
 const importInput=ref(null),importing=ref(false),downloading=ref(false),importResultVisible=ref(false),importResult=ref({imported:0,failed:0,errors:[]})
@@ -172,25 +172,26 @@ const form=ref(blank())
 const severityOptions=['严重','高危','中危','低危','未知'].map(v=>({label:v,value:v}))
 const statusOptions=['未修复','修复中','已修复','不适用'].map(v=>({label:v,value:v}))
 const workflowOptions=['待分配','修复中','已修复','复测不通过','风险接受'].map(v=>({label:v,value:v}))
-const eyStatusOptions=['Open','Closed','Accepted'].map(v=>({label:v,value:v}))
-const severityDisplay={'严重':'Critical','高危':'High','中危':'Medium','低危':'Low','未知':'Unknown'}
+const eyStatusOptions=[{label:'未关闭',value:'Open'},{label:'已关闭',value:'Closed'},{label:'已接受',value:'Accepted'}]
+const severityDisplay={'严重':'严重','高危':'高危','中危':'中危','低危':'低危','未知':'未知'}
+const sourceStatusDisplay={Open:'未关闭',Closed:'已关闭',Accepted:'已接受'}
 const columns=[
- {title:'Project',key:'project',sorter:'default',width:150,render:r=>r.project||'—'},
- {title:'Entity',key:'entity',sorter:'default',width:100,render:r=>r.entity||'—'},
- {title:'Finding Name',key:'title',sorter:'default',minWidth:265,render:r=>h('span',{class:'finding-name'},r.title)},
- {title:'Asset Name',key:'asset_name',sorter:'default',minWidth:225,render:r=>r.asset_name||'—'},
- {title:'DA No',key:'da_no',sorter:'default',width:125,render:r=>r.da_no||'—'},
- {title:'Testing Type',key:'testing_type',sorter:'default',width:145,render:r=>r.testing_type||'—'},
- {title:'Network',key:'network',sorter:'default',width:145,render:r=>r.network||'—'},
- {title:'Latest Severity',key:'severity',sorter:'default',width:130,render:r=>severityDisplay[r.severity]||r.severity||'—'},
- {title:'Open Date',key:'open_date',sorter:'default',defaultSortOrder:'descend',width:138,render:r=>formatDetailDate(r.open_date||r.created_at)},
- {title:'Closed Date',key:'closed_date',sorter:'default',width:138,render:r=>formatDetailDate(r.closed_date)},
- {title:'Aging Day',key:'aging_day',sorter:'default',width:112,render:r=>r.aging_day||'—'},
- {title:'Status',key:'source_status',sorter:'default',width:108,render:r=>r.source_status||'—'},
- {title:'IT Owner',key:'it_owner',sorter:'default',minWidth:145,render:r=>r.it_owner||'—'},
- {title:'Business Owner',key:'business_owner',sorter:'default',minWidth:160,render:r=>r.business_owner||'—'},
- {title:'Actions',key:'actions',width:145,fixed:'right',render:r=>h(NSpace,{size:8,wrap:false},()=>[
-    h(NButton,{type:'primary',text:true,onClick:()=>openDetails(r)},()=> '▤ View Details'),
+ {title:'项目',key:'project',sorter:'default',width:150,render:r=>r.project||'—'},
+ {title:'实体',key:'entity',sorter:'default',width:100,render:r=>r.entity||'—'},
+ {title:'漏洞名称',key:'title',sorter:'default',minWidth:265,render:r=>h('span',{class:'finding-name'},r.title)},
+ {title:'资产名称',key:'asset_name',sorter:'default',minWidth:225,render:r=>r.asset_name||'—'},
+ {title:'资产编号',key:'da_no',sorter:'default',width:125,render:r=>r.da_no||'—'},
+ {title:'测试类型',key:'testing_type',sorter:'default',width:145,render:r=>r.testing_type||'—'},
+ {title:'网络类型',key:'network',sorter:'default',width:145,render:r=>r.network||'—'},
+ {title:'最新等级',key:'severity',sorter:'default',width:130,render:r=>severityDisplay[r.severity]||r.severity||'—'},
+ {title:'发现日期',key:'open_date',sorter:'default',defaultSortOrder:'descend',width:138,render:r=>formatDetailDate(r.open_date||r.created_at)},
+ {title:'关闭日期',key:'closed_date',sorter:'default',width:138,render:r=>formatDetailDate(r.closed_date)},
+ {title:'存续天数',key:'aging_day',sorter:'default',width:112,render:r=>r.aging_day||'—'},
+ {title:'原平台状态',key:'source_status',sorter:'default',width:108,render:r=>sourceStatusDisplay[r.source_status]||r.source_status||'—'},
+ {title:'IT负责人',key:'it_owner',sorter:'default',minWidth:145,render:r=>r.it_owner||'—'},
+ {title:'业务负责人',key:'business_owner',sorter:'default',minWidth:160,render:r=>r.business_owner||'—'},
+ {title:'操作',key:'actions',width:145,fixed:'right',render:r=>h(NSpace,{size:8,wrap:false},()=>[
+    h(NButton,{type:'primary',text:true,onClick:()=>openDetails(r)},()=> '▤ 查看详情'),
     h(NButton,{type:'error',text:true,onClick:()=>remove(r)},()=> '删除')
  ])}
 ]
@@ -256,7 +257,7 @@ function onTableSorter(sorter){
 function formatDetailDate(value){
  if(!value)return '—'
  const d=new Date(value)
- return Number.isNaN(d.getTime())?'—':d.toLocaleDateString('en-US',{year:'numeric',month:'short',day:'numeric'})
+ return Number.isNaN(d.getTime())?'—':d.toLocaleDateString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit'})
 }
 function closeDetailImages(){
  for(const url of detailBlobUrls)URL.revokeObjectURL(url)
