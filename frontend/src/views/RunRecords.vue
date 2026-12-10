@@ -29,7 +29,9 @@
 <script setup>
 import {ref,h,onMounted} from 'vue'
 import axios from 'axios'
+import {useRoute} from 'vue-router'
 import {NDataTable,NButton,NSpace,NPagination,NModal,NTag,NAlert,NCard,NCollapse,NCollapseItem,NEmpty,NSpin,NText,useMessage} from 'naive-ui'
+const route=useRoute()
 const msg=useMessage(),rows=ref([]),page=ref(1),total=ref(0),loading=ref(false),visible=ref(false),detail=ref({})
 const downloading=ref(null),detailLoading=ref(false),detailError=ref(''),itemPage=ref(1)
 const http=axios.create({baseURL:'/api/v1/collection-runs'})
@@ -81,5 +83,11 @@ function open(r){
   fetchDetail()
 }
 function changeItemPage(v){itemPage.value=v;fetchDetail()}
-onMounted(load)
+onMounted(async()=>{
+  await load()
+  const runId=Number(route.query.run)
+  if(Number.isSafeInteger(runId)&&runId>0){
+    open({id:runId,mode:'',status:'',summary:{},metrics:null})
+  }
+})
 </script>
