@@ -22,6 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import Boolean, Integer, String, Text, UniqueConstraint, Index, select, func, inspect, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .core import Base, engine, auth
@@ -171,14 +172,27 @@ def _config_data(row):
 
 
 def _save_status(**values):
-    with Session(engine) as db:
-        row = db.get(MSOCConfig, 1)
-        if row is None:
-            row = MSOCConfig(id=1, db_path=DEFAULT_DB_PATH, poll_interval=3)
-            db.add(row)
-        for key, value in values.items():
-            setattr(row, key, value)
-        db.commit()
+    """Save monitor status with bounded retry for competing SCC_CVE writers."""
+    for attempt in range(5):
+        try:
+            with Session(engine) as db:
+                row = db.get(MSOCConfig, 1)
+                if row is None:
+                    row = MSOCConfig(id=1, db_path=DEFAULT_DB_PATH, poll_interval=3)
+                    db.add(row)
+                for key, value in values.items():
+                    setattr(row, key, value)
+                db.commit()
+            return
+        except OperationalError as exc:
+            if "locked" not in str(exc).lower() or attempt == 4:
+                raise
+            delay = 0.2 * (2 ** attempt)
+            log.warning(
+                "MSOC status SQLite busy; retry %s/4 after %.1fs",
+                attempt + 1, delay,
+            )
+            time.sleep(delay)
 
 
 def _delivery_counts(source_db):
@@ -317,14 +331,20 @@ def _read_recent_source(path, minutes):
         conn.close()
 
 
-def _sync_source_history(path):
-    """Backfill missing SCC_TT records into MSOC logs without sending them.
+# In-memory per-source checkpoints: first poll after restart audits all history;
+# subsequent polls scan only newly appended IDs. This does not change push eligibility.
+_history_checkpoints = {}
 
-    Scan all monthly source tables read-only and insert only missing composite
-    (database path, month, source ID) identities. Stream in bounded batches
-    instead of loading the full source history into memory.
+
+def _sync_source_history(path):
+    """Audit historical source rows without resending them.
+
+    The first scan after startup is exhaustive to reconcile missed rows.
+    Later polls read only IDs beyond the last *successfully committed* batch.
+    Source reads remain read-only; a failed batch is retried next poll.
     """
     source_db = _canonical_db_path(path)
+    checkpoints = _history_checkpoints.setdefault(source_db, {})
     conn = _readonly_connection(source_db)
     captured = 0
     try:
@@ -333,8 +353,10 @@ def _sync_source_history(path):
             columns = {item["name"] for item in conn.execute('PRAGMA table_info("' + table + '")')}
             if not {"id", "content", "received_at"}.issubset(columns):
                 raise RuntimeError(table + " 表结构不符合预期，需要 id、content、received_at 三列")
+            last_id = checkpoints.get(month, 0)
             cursor = conn.execute(
-                'SELECT id, content, received_at FROM "' + table + '" ORDER BY id ASC'
+                'SELECT id, content, received_at FROM "' + table + '" '
+                'WHERE id > ? ORDER BY id ASC', (last_id,)
             )
             while True:
                 batch = cursor.fetchmany(400)
@@ -349,6 +371,8 @@ def _sync_source_history(path):
                 } for item in batch]
                 added, _ = _capture_records(source_db, records, include_unsent=False)
                 captured += added
+                # Only advance after the destination database commit succeeded.
+                checkpoints[month] = int(batch[-1]["id"])
         return captured
     finally:
         conn.close()
@@ -608,7 +632,10 @@ def _monitor_loop():
             except Exception as exc:
                 message = str(exc)[:2500]
                 log.exception("MSOC polling or push failed")
-                _save_status(last_error=message)
+                try:
+                    _save_status(last_error=message)
+                except Exception:
+                    log.exception("MSOC error status could not be saved")
                 with _state_lock:
                     _state["last_error"] = message
                 _notify_error(message)
