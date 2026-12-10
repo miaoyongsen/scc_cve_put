@@ -22,7 +22,7 @@
           <n-statistic label="当前展示" :value="result.rows.length"/>
         </n-space>
         <n-alert type="info" style="margin-bottom:14px">{{result.notice}}</n-alert>
-        <n-data-table v-if="result.rows.length" :columns="columns" :data="result.rows" :pagination="false" :scroll-x="1350" :max-height="520" striped size="small" :row-key="r=>r.DeviceId"/>
+        <n-data-table v-if="result.rows.length" :columns="columns" :data="result.rows" :pagination="false" :scroll-x="1500" :max-height="520" striped size="small" :row-key="r=>r.DeviceId"/>
         <n-empty v-else description="MDE 当前没有返回该 CVE 的受影响设备记录"/>
         <n-text v-if="result.total>10" depth="3" style="display:block;margin-top:12px">仅展示按设备名称排序的前 10 台；共 {{result.total}} 台。</n-text>
       </template>
@@ -46,6 +46,7 @@ const field=v=>v==null||v===''?'—':String(v)
 const columns=[
   {title:'设备名称',key:'DeviceName',minWidth:175,ellipsis:{tooltip:true},render:r=>field(r.DeviceName)},
   {title:'Device ID',key:'DeviceId',minWidth:190,ellipsis:{tooltip:true},render:r=>field(r.DeviceId)},
+  {title:'Region',key:'Region',minWidth:120,ellipsis:{tooltip:true},render:r=>field(r.Region)},
   {title:'系统',key:'OSPlatform',width:135,render:r=>field(r.OSPlatform)},
   {title:'软件厂商',key:'SoftwareVendor',width:150,ellipsis:{tooltip:true},render:r=>field(r.SoftwareVendor)},
   {title:'受影响软件',key:'SoftwareName',minWidth:170,ellipsis:{tooltip:true},render:r=>field(r.SoftwareName)},
