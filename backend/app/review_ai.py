@@ -127,7 +127,7 @@ def _verified_official_advisory(cve,url,claimed):
         scores=re.findall(r"(?:CVSS(?:\s*v(?:3(?:\.1)?|4(?:\.0)?))?\s*(?:base)?\s*(?:score)?\s*[:：-]?\s*)(10(?:\.0)?|[0-9](?:\.[0-9])?)",snippet,re.I)
         for value in scores:
             grade=_grade(float(value))
-            if grade==claimed:return (grade,url,"官方公告 CVSS "+value)
+            if claimed is None or grade==claimed:return (grade,url,"官方公告 CVSS "+value)
         # Explicit vendor severity may be accepted if exactly this one CVE
         # occurs on the page. Do not infer ratings from its vulnerability name.
         mentioned={x.upper() for x in re.findall(r"CVE-\d{4}-\d{4,}",page,re.I)}
@@ -138,7 +138,7 @@ def _verified_official_advisory(cve,url,claimed):
                 snippet,re.I)
             if label:
                 stated=GRADE_EN.get(label.group(1).upper(),label.group(1))
-                if stated==claimed:
+                if claimed is None or stated==claimed:
                     return (stated,url,"厂商官方公告明确标注等级")
         return None
     except (httpx.HTTPError,ValueError,UnicodeError) as exc:
@@ -217,6 +217,16 @@ def _work(job_id,records,skill_info,model,key):
                     if nvd_last_request and pause>0:time.sleep(pause)
                     nvd_last_request=time.monotonic()
                     nvd_cache[code]=_official_nvd_grade(code)
+                if not nvd_cache[code]:
+                    # The collector may already have a vendor advisory URL.
+                    # Check it directly rather than forcing the AI to invent one.
+                    for link in row.get("reference_urls",[])[:5]:
+                        advisory=_verified_official_advisory(code,link,None)
+                        if advisory:
+                            grade,source_url,reason=advisory
+                            nvd_cache[code]={"severity":grade,"url":source_url,
+                                "verification":reason}
+                            break
                 row["official_severity"]=(nvd_cache[code] or {}).get("severity")
                 row["official_evidence_url"]=(nvd_cache[code] or {}).get("url","")
             _update(job_id,stage="批量调用 AI Skill")
@@ -289,7 +299,16 @@ def start_review_ai(body:StartBatch):
             cve=(vuln.cve or "").strip().upper()
             if review.status!="pending" or vuln.severity!="未知" or not CVE_PATTERN.fullmatch(cve):
                 continue
-            eligible.append({"id":vuln.id,"cve_id":cve,"title":re.sub(r"^\[待核实\s+CVE-\d{4}-\d{4,}\]\s*","",vuln.title or "",flags=re.I)[:350]})
+                            try:
+                    links=json.loads(vuln.references or "[]")
+                    if not isinstance(links,list):links=[]
+                except (TypeError,ValueError):
+                    links=[]
+                refs=[v for v in links if isinstance(v,str) and v.startswith("https://")][:5]
+                eligible.append({"id":vuln.id,"cve_id":cve,
+                    "title":re.sub(r"^\[待核实\s+CVE-\d{4}-\d{4,}\]\s*",
+                        "",vuln.title or "",flags=re.I)[:350],
+                    "reference_urls":refs})
         # Identical CVEs may belong to different sources; retain each review row.
         eligible.sort(key=lambda x:x["id"])
         skill_info={"name":skill.name,"instructions":skill.instructions,
