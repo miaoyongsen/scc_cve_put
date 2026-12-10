@@ -44,6 +44,7 @@ const router = createRouter({history:createWebHistory(),routes:[
 {path:'/email-settings',component:EmailSettings},
 {path:'/mde-settings',component:MDESettings},
 {path:'/mde-hunting',component:MDEHunting},
+{path:'/mde-cve-lookup',component:MDECveLookup},
 {path:'/mail-templates',redirect:'/mail-tasks'}
 ]})
 router.beforeEach(to=>{if(to.path!='/login'&&!localStorage.getItem('token'))return '/login'})
