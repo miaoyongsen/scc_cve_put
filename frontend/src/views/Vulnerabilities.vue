@@ -10,7 +10,7 @@
       <n-descriptions-item label="漏洞标题">{{manualCveResult.title||'未查到标题'}}</n-descriptions-item>
       <n-descriptions-item label="危害等级"><n-tag :type="manualCveResult.severity==='严重'?'error':manualCveResult.severity==='高危'?'warning':'default'">{{manualCveResult.severity}}</n-tag></n-descriptions-item>
       <n-descriptions-item label="查询来源">{{manualCveResult.source}}</n-descriptions-item>
-      <n-descriptions-item label="最早运行编号"><n-space align="center"><n-tag v-if="manualCveResult.earliest_run_id" type="success">#{{manualCveResult.earliest_run_id}}</n-tag><span v-else>未找到对应运行记录</span><router-link v-if="manualCveResult.earliest_run_id" :to="{path:'/run-records',query:{run:manualCveResult.earliest_run_id}}" @click="showManualCve=false">查看运行记录</router-link></n-space></n-descriptions-item>
+      <n-descriptions-item label="最早运行编号"><n-space align="center"><n-tag v-if="manualCveResult.earliest_run_id" type="success">#{{manualCveResult.earliest_run_id}}</n-tag><span v-else>未找到对应运行记录</span><router-link v-if="manualCveResult.earliest_run_id" :to="{path:'/run-records',query:{run:manualCveResult.earliest_run_id}}" @click="showManualCve=false">查看运行记录</router-link><n-button v-if="manualCveResult.earliest_run_id" size="small" type="primary" secondary :loading="manualDownloading" @click="downloadManualCve">下载查询记录</n-button></n-space></n-descriptions-item>
       <n-descriptions-item v-if="manualCveResult.matched_columns?.length" label="命中的CVE列"><n-space><n-tag v-for="col in manualCveResult.matched_columns" :key="col" type="info">{{col}}</n-tag></n-space></n-descriptions-item>
     </n-descriptions>
     <n-alert v-if="manualCveResult&&!manualCveResult.ready" type="warning">标题或危害等级不完整，暂时无法推送。</n-alert>
@@ -35,7 +35,7 @@ import{useMessage,NButton,NDataTable,NInput,NSelect,NSpace,NText,NTag,NModal,NDe
 import{list,detail,refresh}from'../api'
 import axios from 'axios'
 const router=useRouter(),msg=useMessage(),rows=ref([]),total=ref(0),loading=ref(false),refreshing=ref(false),page=ref(1),q=ref(''),severity=ref(["严重","高危"]),source=ref(''),show=ref(false),selected=ref(null)
-const showManualCve=ref(false),manualCve=ref(''),manualCveResult=ref(null),manualSearching=ref(false),manualSending=ref(false)
+const showManualCve=ref(false),manualCve=ref(''),manualCveResult=ref(null),manualSearching=ref(false),manualSending=ref(false),manualDownloading=ref(false)
 const manualCveValid=computed(()=>/^CVE-\d{4}-\d{4,}$/i.test(manualCve.value.trim()))
 const manualCveReady=computed(()=>!!manualCveResult.value?.ready && manualCveResult.value.cve===manualCve.value.trim().toUpperCase() && !manualSearching.value && !manualSending.value)
 const manualAuth=()=>({Authorization:'Bearer '+(localStorage.getItem('token')||'')})
@@ -51,6 +51,31 @@ async function queryManualCve(){
     if(code===manualCve.value.trim().toUpperCase())manualCveResult.value=d
   }catch(e){msg.error(e.response?.data?.detail||e.message)}
   finally{manualSearching.value=false}
+}
+async function downloadManualCve(){
+  const code=manualCveResult.value?.cve
+  if(!code||!manualCveResult.value?.earliest_run_id||manualDownloading.value)return
+  manualDownloading.value=true
+  try{
+    const response=await axios.get('/api/v1/manual-cve/lookup/export.xlsx',{
+      params:{cve:code},headers:manualAuth(),responseType:'blob',timeout:120000
+    })
+    const blob=new Blob([response.data],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})
+    const url=URL.createObjectURL(blob)
+    const a=document.createElement('a')
+    a.href=url
+    a.download='cve_lookup_'+code+'.xlsx'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(()=>URL.revokeObjectURL(url),1000)
+  }catch(e){
+    let reason=e.response?.data?.detail||e.message
+    if(e.response?.data instanceof Blob){
+      try{reason=JSON.parse(await e.response.data.text()).detail||reason}catch(_){}
+    }
+    msg.error('下载查询记录失败：'+reason)
+  }finally{manualDownloading.value=false}
 }
 async function manualPush(action){
   if(!manualCveReady.value)return
