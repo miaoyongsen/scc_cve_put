@@ -13,7 +13,7 @@
       </n-space>
     </n-space>
     <n-input v-model:value="query" type="textarea" :autosize="{minRows:9,maxRows:24}" placeholder="输入 MDE Advanced Hunting KQL，例如 DeviceInfo | take 10" class="query-editor"/>
-    <n-text depth="3" style="display:block;margin-top:8px">使用 Microsoft Graph Advanced Hunting，执行任意合法 KQL。复杂查询请在 KQL 中使用 take 或 limit 限制行数。</n-text>
+    <n-text depth="3" style="display:block;margin-top:8px">按 MDE 系统配置中保存的接口执行 KQL（支持旧版 Defender 与 Microsoft Graph）。复杂查询请使用 take 或 limit 控制行数。</n-text>
   </n-card>
   <n-card title="查询结果" style="margin-top:16px">
     <template #header-extra>
