@@ -73,42 +73,68 @@ def _db_item(cve):
         return item
 
 
-def _run_record_match(cve):
-    """Find the first run whose exported CVE columns contain this exact CVE.
+def _raw_row_columns(row,cve):
+    """Use the exact same three-column CVE extraction semantics as raw Excel."""
+    from .raw_export import raw_cve_columns
+    provided,extracted,extras=raw_cve_columns(row)
+    columns=[]
+    if cve in provided:columns.append("采集器CVE")
+    if cve in extracted:columns.append("正文识别的全部CVE")
+    if cve in extras:columns.append("CVE差异提醒")
+    return columns
 
-    Export columns: collector CVE, extracted title/description/payload CVEs,
-    and extra-CVE difference hints. Rebuild them using identical extraction.
-    """
-    pattern=re.compile(r"CVE-\d{4}-\d{4,}",re.I)
+
+def _matching_raw_rows(db,cve):
+    from sqlalchemy import or_
+    # Narrow the DB query first; validate complete CVE tokens in Python.
+    terms=[func.upper(col).contains(cve) for col in (
+        RawCollectionItem.cve,RawCollectionItem.title,
+        RawCollectionItem.description,RawCollectionItem.payload)]
+    candidates=db.scalars(select(RawCollectionItem).where(
+        or_(*terms)).order_by(
+        RawCollectionItem.run_id.asc(),RawCollectionItem.id.asc())).all()
+    return [(row,cols) for row in candidates
+            if (cols:=_raw_row_columns(row,cve))]
+
+
+def _run_record_match(cve):
+    """Earliest matching run across collector, extracted and difference CVE."""
     with Session(engine) as db:
-        # SQL narrows candidates; Python tests the entire token, avoiding
-        # CVE-2026-1234 mistakenly matching CVE-2026-12345.
-        terms=[func.upper(col).contains(cve) for col in (
-            RawCollectionItem.cve,RawCollectionItem.title,
-            RawCollectionItem.description,RawCollectionItem.payload)]
-        from sqlalchemy import or_
-        rows=db.scalars(select(RawCollectionItem).where(
-            or_(*terms)).order_by(RawCollectionItem.run_id.asc(),RawCollectionItem.id.asc())).all()
-        for row in rows:
-            provided={m.upper() for m in pattern.findall(row.cve or "")}
-            extracted=set()
-            for v in (row.title,row.description,row.payload):
-                extracted.update(m.upper() for m in pattern.findall(str(v or "")))
-            extras=extracted-provided
-            columns=[]
-            if cve in provided:columns.append("采集器CVE")
-            if cve in extracted:columns.append("正文识别的全部CVE")
-            if cve in extras:columns.append("CVE差异提醒")
-            if not columns:continue
-            return {
-                "run_id":row.run_id,"matched_columns":columns,
-                "source":row.source,"title":row.title,
-                "description":row.description,"severity":row.severity,
-                "disclosure":row.disclosure,"url":row.url,
-                "primary_match":cve in provided,
-                "outcome":row.outcome,
-            }
-    return None
+        matches=_matching_raw_rows(db,cve)
+        if not matches:return None
+        row,columns=matches[0]
+        return {
+            "run_id":row.run_id,"matched_columns":columns,
+            "source":row.source,"title":row.title,
+            "description":row.description,"severity":row.severity,
+            "disclosure":row.disclosure,"url":row.url,
+            "primary_match":"采集器CVE" in columns,
+            "outcome":row.outcome,
+        }
+
+
+@router.get("/lookup/export.xlsx")
+def export_lookup_records(cve: str):
+    """Download only raw rows whose exported CVE columns match the lookup."""
+    from fastapi.responses import StreamingResponse
+    from io import BytesIO
+    from .raw_export import build_raw_collection_xlsx
+    code=_validate_cve(cve)
+    with Session(engine) as db:
+        matches=_matching_raw_rows(db,code)
+        if not matches:
+            raise HTTPException(404,"本地运行记录没有命中该 CVE 的原始采集数据")
+        # RawCollectionItem contains the exact data shown by the per-run Excel.
+        content=build_raw_collection_xlsx(
+            [row for row,_ in matches],
+            "匹配CVE："+code,
+            "手动查询 CVE · 所有命中运行记录（按运行编号升序）")
+    return StreamingResponse(BytesIO(content),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition":'attachment; filename="cve_lookup_'+code+'.xlsx"',
+                 "Cache-Control":"no-store"})
+
+
 
 
 def _raw_item(cve,match):
