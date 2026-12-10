@@ -16,6 +16,20 @@ from .core import Base, engine, auth
 log=logging.getLogger(__name__)
 router=APIRouter(prefix="/api/v1/mde",dependencies=[Depends(auth)])
 GRAPH_URL="https://graph.microsoft.com/v1.0/security/runHuntingQuery"
+LEGACY_URL="https://api.security.microsoft.com/api/advancedqueries/run"
+LEGACY_CENTER_URL="https://api.securitycenter.microsoft.com/api/advancedqueries/run"
+SUPPORTED_ENDPOINTS={
+    GRAPH_URL:("https://graph.microsoft.com/.default","Microsoft Graph · ThreatHunting.Read.All"),
+    LEGACY_URL:("https://api.securitycenter.microsoft.com/.default","Defender for Endpoint · AdvancedQuery.Read.All"),
+    LEGACY_CENTER_URL:("https://api.securitycenter.microsoft.com/.default","Defender for Endpoint · AdvancedQuery.Read.All"),
+}
+
+def _endpoint(value):
+    url=(value or GRAPH_URL).strip().rstrip("/")
+    if url not in SUPPORTED_ENDPOINTS:
+        raise HTTPException(422,"仅允许已支持的微软官方 MDE 高级查询接口")
+    return url
+
 TOKEN_HOST="https://login.microsoftonline.com"
 UUID_RE=re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
@@ -55,7 +69,9 @@ def _config_data(config):
     return {
         "tenant_id":config.tenant_id if config else "",
         "client_id":config.client_id if config else "",
-        "api_url":GRAPH_URL,
+        "api_url":_endpoint(config.api_url if config else GRAPH_URL),
+        "token_scope":SUPPORTED_ENDPOINTS[_endpoint(config.api_url if config else GRAPH_URL)][0],
+        "permission_hint":SUPPORTED_ENDPOINTS[_endpoint(config.api_url if config else GRAPH_URL)][1],
         "has_secret":bool(config and config.encrypted_secret)
     }
 
@@ -70,8 +86,7 @@ class ConfigIn(BaseModel):
 def _validate_config(body):
     if not UUID_RE.fullmatch(body.tenant_id.strip()) or not UUID_RE.fullmatch(body.client_id.strip()):
         raise HTTPException(422,"Tenant ID 和 Client ID 必须是有效 GUID")
-    if body.api_url.rstrip("/")!=GRAPH_URL:
-        raise HTTPException(422,"为了防止凭据泄漏，目前仅支持微软 Graph 官方接口地址")
+    _endpoint(body.api_url)
     if len(body.client_secret)>4096:
         raise HTTPException(422,"Client Secret 长度超出限制")
 
@@ -96,7 +111,7 @@ def save_config(body:ConfigIn):
             raise HTTPException(422,"首次配置请填写 Client Secret")
         config.tenant_id=body.tenant_id.strip()
         config.client_id=body.client_id.strip()
-        config.api_url=GRAPH_URL
+        config.api_url=_endpoint(body.api_url)
         db.commit()
         return {"code":0,"data":_config_data(config)}
 
@@ -110,7 +125,7 @@ def _credential():
             secret=_cipher().decrypt(config.encrypted_secret.encode("ascii")).decode("utf-8")
         except (InvalidToken,ValueError):
             raise HTTPException(500,"MDE 凭据解密失败，请重新保存 Client Secret")
-        return config.tenant_id,config.client_id,secret
+        return config.tenant_id,config.client_id,secret,_endpoint(config.api_url)
 
 
 def _error(response,stage):
@@ -127,18 +142,18 @@ def _error(response,stage):
 
 
 def _token():
-    tenant,client_id,secret=_credential()
+    tenant,client_id,secret,api_url=_credential()
     url=TOKEN_HOST+"/"+tenant+"/oauth2/v2.0/token"
     try:
         with httpx.Client(timeout=20,follow_redirects=False,trust_env=False) as client:
             response=client.post(url,data={"client_id":client_id,
-                "client_secret":secret,"scope":"https://graph.microsoft.com/.default",
+                "client_secret":secret,"scope":SUPPORTED_ENDPOINTS[api_url][0],
                 "grant_type":"client_credentials"})
         if not response.is_success:_error(response,"Microsoft Entra ID 认证")
         token=response.json().get("access_token")
         if not isinstance(token,str) or not token:
             raise HTTPException(502,"认证成功但未获得访问令牌")
-        return token
+        return token,api_url
     except httpx.TimeoutException:
         raise HTTPException(504,"获取 MDE 访问令牌超时")
     except httpx.RequestError:
@@ -146,10 +161,10 @@ def _token():
 
 
 def _hunting_query(query):
-    token=_token()
+    token,api_url=_token()
     try:
         with httpx.Client(timeout=180,follow_redirects=False,trust_env=False) as client:
-            response=client.post(GRAPH_URL,
+            response=client.post(api_url,
                 headers={"Authorization":"Bearer "+token,"Content-Type":"application/json; charset=utf-8"},
                 json={"Query":query})
         if not response.is_success:_error(response,"MDE 高级查询")
@@ -160,8 +175,8 @@ def _hunting_query(query):
         raise HTTPException(502,"无法连接 Microsoft Graph API")
     except ValueError:
         raise HTTPException(502,"MDE 返回的 JSON 无效")
-    schema=payload.get("schema") or []
-    rows=payload.get("results") or []
+    schema=payload.get("schema") or payload.get("Schema") or []
+    rows=payload.get("results") or payload.get("Results") or []
     if not isinstance(schema,list) or not isinstance(rows,list):
         raise HTTPException(502,"MDE 返回结果缺少 schema/results")
     # Preserve full result set; the UI paginates locally.
