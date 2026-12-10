@@ -79,7 +79,6 @@ def _run_record_match(cve):
     Export columns: collector CVE, extracted title/description/payload CVEs,
     and extra-CVE difference hints. Rebuild them using identical extraction.
     """
-    from .raw_export import COLUMNS
     pattern=re.compile(r"CVE-\\d{4}-\\d{4,}",re.I)
     with Session(engine) as db:
         # SQL narrows candidates; Python tests the entire token, avoiding
