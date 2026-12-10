@@ -227,6 +227,7 @@ def resolve_cve(cve):
         result["matched_columns"]=match["matched_columns"]
         result["match_outcome"]=match["outcome"]
         result["match_filter_reason"]=match["filter_reason"]
+        result["match_disclosure"]=match["disclosure"]
         result["lookup_origin"]="运行记录"
         return result
     if local and local.get("title") and local.get("severity") in KNOWN_LEVELS:
@@ -317,6 +318,7 @@ def lookup_manual_cve(cve: str):
         "matched_columns":item.get("matched_columns") or [],
         "match_outcome":item.get("match_outcome") or "",
         "match_filter_reason":item.get("match_filter_reason") or "",
+        "match_disclosure":item.get("match_disclosure") or "",
         "lookup_origin":item.get("lookup_origin") or item.get("from")}}
 
 
