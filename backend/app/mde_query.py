@@ -203,7 +203,7 @@ def run_query(body:QueryInput):
     result=_hunting_query(query)
     return {"code":0,"data":result}
 
-CVE_ID_PATTERN=re.compile(r"^CVE-\\d{4}-\\d{4,}$",re.I)
+CVE_ID_PATTERN=re.compile(r"^CVE-\d{4}-\d{4,}$",re.I)
 
 
 class CVELookupInput(BaseModel):
