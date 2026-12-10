@@ -281,6 +281,11 @@ def _collect_script(script_id:int):
         elif tier=="review":
             review_count+=1
         if tier=="review":pending.append({"title":item["title"],"cve":item["cve"]})
+        if content_type=="vulnerability":
+            from .extra_cve_review import queue_secondary_cves
+            secondary=queue_secondary_cves(normalized)
+            review_count+=len(secondary)
+            pending.extend({"title":x["title"],"cve":x["cve"]} for x in secondary)
 
         if content_type in ("article","article_review"):
             if article_duplicate:
