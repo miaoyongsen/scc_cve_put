@@ -299,16 +299,16 @@ def start_review_ai(body:StartBatch):
             cve=(vuln.cve or "").strip().upper()
             if review.status!="pending" or vuln.severity!="未知" or not CVE_PATTERN.fullmatch(cve):
                 continue
-                            try:
-                    links=json.loads(vuln.references or "[]")
-                    if not isinstance(links,list):links=[]
-                except (TypeError,ValueError):
-                    links=[]
-                refs=[v for v in links if isinstance(v,str) and v.startswith("https://")][:5]
-                eligible.append({"id":vuln.id,"cve_id":cve,
-                    "title":re.sub(r"^\[待核实\s+CVE-\d{4}-\d{4,}\]\s*",
-                        "",vuln.title or "",flags=re.I)[:350],
-                    "reference_urls":refs})
+            try:
+                links=json.loads(vuln.references or "[]")
+                if not isinstance(links,list):links=[]
+            except (TypeError,ValueError):
+                links=[]
+            refs=[v for v in links if isinstance(v,str) and v.startswith("https://")][:5]
+            eligible.append({"id":vuln.id,"cve_id":cve,
+                "title":re.sub(r"^\[待核实\s+CVE-\d{4}-\d{4,}\]\s*",
+                    "",vuln.title or "",flags=re.I)[:350],
+                "reference_urls":refs})
         # Identical CVEs may belong to different sources; retain each review row.
         eligible.sort(key=lambda x:x["id"])
         skill_info={"name":skill.name,"instructions":skill.instructions,
