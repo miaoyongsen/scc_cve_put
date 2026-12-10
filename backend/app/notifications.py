@@ -30,6 +30,19 @@ def already_delivered(db,cve):
         Vulnerability.content_type=='vulnerability',
         Vulnerability.wecom_sent.is_(True)).limit(1)) is not None
 
+def recorded_without_delivery(db,cve):
+    """A manual archive-only decision suppresses subsequent automatic sends."""
+    from sqlalchemy import select, func
+    from .core import Vulnerability
+    from .review import Review
+    code=str(cve or "").strip().upper()
+    if not code:return False
+    return db.scalar(select(Review.id).join(
+        Vulnerability,Review.vulnerability_id==Vulnerability.id)
+        .where(Review.status=="recorded",
+            func.upper(func.trim(Vulnerability.cve))==code).limit(1)) is not None
+
+
 def filter_delivered_entries(entries):
     from sqlalchemy.orm import Session
     from .core import engine,log_run
@@ -37,15 +50,21 @@ def filter_delivered_entries(entries):
     from .manual_cve_push import confirm_manual_delivery
     kept=[];seen=set()
     with Session(engine) as db:
-        sent=[(item,msg) for item,msg in entries if delivery_cve(item) and already_delivered(db,delivery_cve(item))]
+        sent=[(item,msg) for item,msg in entries
+              if delivery_cve(item) and already_delivered(db,delivery_cve(item))]
+        recorded=[(item,msg) for item,msg in entries
+                  if delivery_cve(item) and recorded_without_delivery(db,delivery_cve(item))]
     for item,msg in sent:
         log_run(item,'direct','重复跳过','重复 CVE，历史已推送')
         confirm_queued_delivery([item])
         confirm_manual_delivery([item])
         resolve_unknown_reviews(delivery_cve(item))
+    for item,msg in recorded:
+        if not any(item is x for x,_ in sent):
+            log_run(item,'direct','仅记录跳过','该 CVE 已选择仅记录，禁止自动推送')
     for item,msg in entries:
         code=delivery_cve(item)
-        if any(item is x for x,_ in sent):continue
+        if any(item is x for x,_ in sent) or any(item is x for x,_ in recorded):continue
         if code and code in seen:
             log_run(item,'direct','重复跳过','重复 CVE，本轮已入推送队列')
             continue
