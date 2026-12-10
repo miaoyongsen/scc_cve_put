@@ -123,6 +123,13 @@ def send_vulnerability(item, ai_enabled=None):
     from .push_config import current
     c=current()
     is_article=item.get("content_type") in ("article","article_review")
+    if not is_article and item.get("cve"):
+        from sqlalchemy.orm import Session
+        from .core import engine
+        from .notifications import recorded_without_delivery
+        with Session(engine) as db:
+            if recorded_without_delivery(db,item["cve"]):
+                return {}  # no WeCom, digest, or optional SMTP for record-only CVEs
     # Security articles bypass vulnerability-only severity, source and quiet-hour filters.
     if not is_article:
         if c["severity_filter"] and item.get("severity") not in c["severity_filter"]:return {}
