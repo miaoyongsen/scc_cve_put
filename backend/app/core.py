@@ -24,22 +24,6 @@ if engine.dialect.name == "sqlite":
         # Keep short write contention from becoming an immediate monitor failure.
         dbapi_connection.execute("PRAGMA busy_timeout=30000")
 
-    # WAL allows reads alongside writes; do not alter SCC_TT's source database.
-    # Enabling WAL is idempotent and performed before application tables load.
-    try:
-        with engine.connect() as connection:
-            mode = connection.exec_driver_sql("PRAGMA journal_mode=WAL").scalar()
-            if str(mode).lower() != "wal":
-                import logging
-                logging.getLogger(__name__).warning(
-                    "SQLite WAL was not enabled (journal_mode=%s)", mode
-                )
-    except Exception:
-        # A concurrently busy DB must not prevent the API from starting.
-        import logging
-        logging.getLogger(__name__).exception(
-            "Could not switch SQLite to WAL on startup; busy timeout remains enabled"
-        )
 
 def _disclosure_timestamp(value):
     """Normalize RSS RFC2822 dates and ISO8601 dates for reliable sorting."""
@@ -62,6 +46,23 @@ if engine.dialect.name == "sqlite":
     @event.listens_for(engine, "connect")
     def _register_disclosure_timestamp(dbapi_connection, connection_record):
         dbapi_connection.create_function("disclosure_timestamp", 1, _disclosure_timestamp, deterministic=True)
+
+    # WAL allows reads alongside writes; do not alter SCC_TT's source database.
+    # Enabling WAL is idempotent and performed before application tables load.
+    try:
+        with engine.connect() as connection:
+            mode = connection.exec_driver_sql("PRAGMA journal_mode=WAL").scalar()
+            if str(mode).lower() != "wal":
+                import logging
+                logging.getLogger(__name__).warning(
+                    "SQLite WAL was not enabled (journal_mode=%s)", mode
+                )
+    except Exception:
+        # A concurrently busy DB must not prevent the API from starting.
+        import logging
+        logging.getLogger(__name__).exception(
+            "Could not switch SQLite to WAL on startup; busy timeout remains enabled"
+        )
 
 class Base(DeclarativeBase): pass
 class Vulnerability(Base):
