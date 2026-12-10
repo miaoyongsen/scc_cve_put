@@ -108,6 +108,8 @@ def _delete_pending_records(ids: list[int]):
 
         # Clear associated AI results and review records before the vulnerable rows.
         db.execute(delete(AIAnalysis).where(AIAnalysis.vuln_key.in_(affected_keys)))
+        from .review_ai import ReviewAIResult
+        db.execute(delete(ReviewAIResult).where(ReviewAIResult.vulnerability_id.in_(affected_ids)))
         deleted_reviews=db.execute(delete(Review).where(Review.vulnerability_id.in_(affected_ids))).rowcount
         # Keep run/collection audit history unchanged; these events describe past work.
         deleted_vulnerabilities=db.execute(
