@@ -10,7 +10,7 @@
       <n-descriptions-item label="漏洞标题">{{manualCveResult.title||'未查到标题'}}</n-descriptions-item>
       <n-descriptions-item label="危害等级"><n-tag :type="manualCveResult.severity==='严重'?'error':manualCveResult.severity==='高危'?'warning':'default'">{{manualCveResult.severity}}</n-tag></n-descriptions-item>
       <n-descriptions-item label="查询来源">{{manualCveResult.source}}</n-descriptions-item>
-      <n-descriptions-item label="最早运行编号"><n-space align="center"><n-tag v-if="manualCveResult.earliest_run_id" type="success">#{{manualCveResult.earliest_run_id}}</n-tag><span v-else>未找到对应运行记录</span><router-link v-if="manualCveResult.earliest_run_id" to="/run-records" @click="showManualCve=false">查看运行记录</router-link></n-space></n-descriptions-item>
+      <n-descriptions-item label="最早运行编号"><n-space align="center"><n-tag v-if="manualCveResult.earliest_run_id" type="success">#{{manualCveResult.earliest_run_id}}</n-tag><span v-else>未找到对应运行记录</span><router-link v-if="manualCveResult.earliest_run_id" :to="{path:'/run-records',query:{run:manualCveResult.earliest_run_id}}" @click="showManualCve=false">查看运行记录</router-link></n-space></n-descriptions-item>
       <n-descriptions-item v-if="manualCveResult.matched_columns?.length" label="命中的CVE列"><n-space><n-tag v-for="col in manualCveResult.matched_columns" :key="col" type="info">{{col}}</n-tag></n-space></n-descriptions-item>
     </n-descriptions>
     <n-alert v-if="manualCveResult&&!manualCveResult.ready" type="warning">标题或危害等级不完整，暂时无法推送。</n-alert>
