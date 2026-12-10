@@ -248,7 +248,7 @@ def _work(job_id,records,skill_info,model,key):
                     review=db.scalar(select(Review).where(
                         Review.vulnerability_id==row["id"],Review.status=="pending"))
                     vuln=db.get(Vulnerability,row["id"])
-                    if not review or not vuln or vuln.severity!="未知" or vuln.cve.upper()!=row["cve_id"]:
+                    if not review or not vuln or (vuln.severity or "").strip() not in ("","未知") or (vuln.cve or "").upper()!=row["cve_id"]:
                         done+=1
                         continue
                     entry=db.scalar(select(ReviewAIResult).where(
@@ -261,6 +261,11 @@ def _work(job_id,records,skill_info,model,key):
                     entry.evidence_url=url
                     entry.verification=verification
                     entry.created_at=datetime.now(timezone.utc)
+                    # Only a separately verified official grade is accepted.
+                    # Never replace previously established high/critical (or other)
+                    # severity values, and never auto-approve or queue delivery.
+                    if severity in ("严重","高危","中危","低危") and (vuln.severity or "").strip() in ("","未知"):
+                        vuln.severity=severity
                     db.commit()
                 record_ai_call("人工审核 AI 研判",cve=row["cve_id"],
                     source="待人工审核",model=model,
@@ -297,7 +302,7 @@ def start_review_ai(body:StartBatch):
         eligible=[]
         for vuln,review in records:
             cve=(vuln.cve or "").strip().upper()
-            if review.status!="pending" or vuln.severity!="未知" or not CVE_PATTERN.fullmatch(cve):
+            if review.status!="pending" or (vuln.severity or "").strip() not in ("","未知") or not CVE_PATTERN.fullmatch(cve):
                 continue
             try:
                 links=json.loads(vuln.references or "[]")
