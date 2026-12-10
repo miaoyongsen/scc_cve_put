@@ -15,6 +15,8 @@ import MSOCLogs from './views/MSOCLogs.vue'
 import MSOCPushSettings from './views/MSOCPushSettings.vue'
 import MailTasks from './views/MailTasks.vue'
 import EmailSettings from './views/EmailSettings.vue'
+import MDESettings from './views/MDESettings.vue'
+import MDEHunting from './views/MDEHunting.vue'
 import ManagedVulnerabilities from './views/ManagedVulnerabilities.vue'
 import VulnerabilitySLA from './views/VulnerabilitySLA.vue'
 import AuditAssets from './views/AuditAssets.vue'
@@ -39,6 +41,8 @@ const router = createRouter({history:createWebHistory(),routes:[
 {path:'/waf-block',component:WafBlock},
 {path:'/waf-push-settings',component:WafPushSettings},
 {path:'/email-settings',component:EmailSettings},
+{path:'/mde-settings',component:MDESettings},
+{path:'/mde-hunting',component:MDEHunting},
 {path:'/mail-templates',redirect:'/mail-tasks'}
 ]})
 router.beforeEach(to=>{if(to.path!='/login'&&!localStorage.getItem('token'))return '/login'})
