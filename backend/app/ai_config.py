@@ -283,7 +283,6 @@ def analysis_results(limit:int=100):
         # Preexisting review results are kept in their original table.
         # New runs are also logged to ai_call_logs, so avoid double display.
         review=db.query(ReviewAIResult).order_by(ReviewAIResult.created_at.desc()).limit(size).all()
-        recorded_review={(r.cve,r.batch_id) for r in logs if r.scene=="人工审核 AI 研判"}
         prior=[{"key":"review-"+str(r.id),"cve":r.cve,
             "scene":"人工审核 AI 研判（历史结果）","source":"待人工审核",
             "model":"—","status":"success" if r.severity!="无法判断" else "unknown",
@@ -295,8 +294,12 @@ def analysis_results(limit:int=100):
             if not any(x.scene=="人工审核 AI 研判" and x.cve==r.cve
                 and x.created_at>=r.created_at for x in logs)]
         all_rows=recorded+old+prior
-        all_rows.sort(key=lambda x:x["created_at"] or datetime.min.replace(tzinfo=timezone.utc),
-            reverse=True)
+        def order_time(row):
+            stamp=row.get("created_at")
+            if stamp is None:return 0
+            if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=timezone.utc)
+            return stamp.timestamp()
+        all_rows.sort(key=order_time,reverse=True)
         return {"code":0,"data":all_rows[:size]}
 
 def ai_enabled():
