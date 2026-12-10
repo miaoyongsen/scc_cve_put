@@ -14,6 +14,7 @@
       <n-descriptions-item v-if="manualCveResult.matched_columns?.length" label="命中的CVE列"><n-space><n-tag v-for="col in manualCveResult.matched_columns" :key="col" type="info">{{col}}</n-tag></n-space></n-descriptions-item>
       <n-descriptions-item v-if="manualCveResult.earliest_run_id" label="处理结果">{{manualCveResult.match_outcome||"未记录"}}</n-descriptions-item>
       <n-descriptions-item v-if="manualCveResult.earliest_run_id" label="过滤原因"><span style="white-space:pre-wrap;overflow-wrap:anywhere">{{manualCveResult.match_filter_reason||"无"}}</span></n-descriptions-item>
+      <n-descriptions-item v-if="manualCveResult.earliest_run_id" label="披露时间">{{manualCveResult.match_disclosure||"—"}}</n-descriptions-item>
     </n-descriptions>
     <n-alert v-if="manualCveResult&&!manualCveResult.ready" type="warning">标题或危害等级不完整，暂时无法推送。</n-alert>
     <n-space justify="end">
