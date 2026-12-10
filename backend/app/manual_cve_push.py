@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Integer, String, Text, DateTime, select, func
 from sqlalchemy.orm import Mapped, mapped_column, Session
 
-from .core import Base, engine, auth, Vulnerability, log_run
+from .core import Base, engine, auth, Vulnerability, RawCollectionItem, log_run
 from .push_config import current
 
 log = logging.getLogger(__name__)
@@ -71,6 +71,61 @@ def _db_item(cve):
         item["from"]="本地漏洞库"
         item["url"]=(item.get("references") or [""])[0]
         return item
+
+
+def _run_record_match(cve):
+    """Find the first run whose exported CVE columns contain this exact CVE.
+
+    Export columns: collector CVE, extracted title/description/payload CVEs,
+    and extra-CVE difference hints. Rebuild them using identical extraction.
+    """
+    from .raw_export import COLUMNS
+    pattern=re.compile(r"CVE-\\d{4}-\\d{4,}",re.I)
+    with Session(engine) as db:
+        # SQL narrows candidates; Python tests the entire token, avoiding
+        # CVE-2026-1234 mistakenly matching CVE-2026-12345.
+        terms=[func.upper(col).contains(cve) for col in (
+            RawCollectionItem.cve,RawCollectionItem.title,
+            RawCollectionItem.description,RawCollectionItem.payload)]
+        from sqlalchemy import or_
+        rows=db.scalars(select(RawCollectionItem).where(
+            or_(*terms)).order_by(RawCollectionItem.run_id.asc(),RawCollectionItem.id.asc())).all()
+        for row in rows:
+            provided={m.upper() for m in pattern.findall(row.cve or "")}
+            extracted=set()
+            for v in (row.title,row.description,row.payload):
+                extracted.update(m.upper() for m in pattern.findall(str(v or "")))
+            extras=extracted-provided
+            columns=[]
+            if cve in provided:columns.append("采集器CVE")
+            if cve in extracted:columns.append("正文识别的全部CVE")
+            if cve in extras:columns.append("CVE差异提醒")
+            if not columns:continue
+            return {
+                "run_id":row.run_id,"matched_columns":columns,
+                "source":row.source,"title":row.title,
+                "description":row.description,"severity":row.severity,
+                "disclosure":row.disclosure,"url":row.url,
+                "primary_match":cve in provided,
+                "outcome":row.outcome,
+            }
+    return None
+
+
+def _raw_item(cve,match):
+    """Use verified collector data; never give a secondary CVE its primary CVE's grade."""
+    if not match:return None
+    primary=match["primary_match"]
+    severity=match["severity"] if primary and match["severity"] in KNOWN_LEVELS else "未知"
+    description=match["description"] or ""
+    if not primary:
+        description=("本 CVE 仅在原始情报正文中出现，尚未确认是否为独立漏洞。"
+                     "请人工核实后再推送。\\n"+description)
+    title=(match["title"] if primary else ("[待核实] "+cve+"（正文额外提及）"))
+    return {"key":"manual-cve:"+cve,"cve":cve,"title":title,"severity":severity,
+        "description":description,"disclosure":match["disclosure"],
+        "references":[match["url"]] if match["url"] else [],"url":match["url"],
+        "from":match["source"],"source":match["source"],"content_type":"vulnerability"}
 
 
 def _nvd_item(cve):
@@ -131,31 +186,45 @@ def _nvd_item(cve):
 
 
 def resolve_cve(cve):
-    """Use local records when complete; fall back to NVD for incomplete/missing CVEs."""
+    """Prefer local run snapshots, then local vulnerability rows, then NVD."""
+    cve=_validate_cve(cve)
+    # Raw run audit has priority over cached remote data.
+    match=_run_record_match(cve)
+    local=_db_item(cve)
+    if match:
+        # A locally verified independent CVE is more reliable than the title of
+        # a different CVE's article, but preserve its earliest run reference.
+        if local and local.get("title") and local.get("severity") in KNOWN_LEVELS:
+            result=dict(local)
+        else:
+            result=_raw_item(cve,match)
+        result["earliest_run_id"]=match["run_id"]
+        result["matched_columns"]=match["matched_columns"]
+        result["lookup_origin"]="运行记录"
+        return result
+    if local and local.get("title") and local.get("severity") in KNOWN_LEVELS:
+        result=dict(local)
+        result["earliest_run_id"]=None
+        result["matched_columns"]=[]
+        result["lookup_origin"]="本地漏洞库"
+        return result
     with _lookup_lock:
         cached=_lookup_cache.get(cve)
         if cached and cached[0]>time.monotonic():
             return dict(cached[1])
-    local=_db_item(cve)
-    if local and local.get("title") and local.get("severity") in KNOWN_LEVELS:
-        result=local
-    else:
-        result=None
-    if result is not None:
-        with _lookup_lock:
-            _lookup_cache[cve]=(time.monotonic()+LOOKUP_TTL_SECONDS,dict(result))
-        return result
     try:
         official=_nvd_item(cve)
     except HTTPException:
-        if local:
-            return local
+        if local:return local
         raise
     if local:
         if not official.get("title"):
             official["title"]=local.get("title") or ""
         if official.get("severity")=="未知":
             official["severity"]=local.get("severity") or "未知"
+    official["earliest_run_id"]=None
+    official["matched_columns"]=[]
+    official["lookup_origin"]="NVD"
     with _lookup_lock:
         _lookup_cache[cve]=(time.monotonic()+LOOKUP_TTL_SECONDS,dict(official))
     return official
@@ -217,7 +286,9 @@ def lookup_manual_cve(cve: str):
     return {"code":0,"data":{"cve":code,"title":item.get("title") or "",
         "severity":item.get("severity") or "未知",
         "source":item.get("from") or "未知",
-        "ready":_ready(item)}}
+        "ready":_ready(item),"earliest_run_id":item.get("earliest_run_id"),
+        "matched_columns":item.get("matched_columns") or [],
+        "lookup_origin":item.get("lookup_origin") or item.get("from")}}
 
 
 @router.post("/queue")
