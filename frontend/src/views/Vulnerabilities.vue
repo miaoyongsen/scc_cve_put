@@ -265,6 +265,10 @@ async function recordSelectedReviews(){
     const data=(await reviewHttp.post('/bulk-record',{ids})).data.data
     msg.success('已记录 '+data.recorded+' 条到漏洞监控，未发送任何消息')
     checkedReviewIds.value=[]
+    // Monitoring defaults to high/critical; include recorded unknown/low grades.
+    severity.value=[]
+    page.value=1
+    pagination.page=1
     await Promise.all([loadReviews(),load()])
   }catch(e){
     const d=e.response?.data?.detail
