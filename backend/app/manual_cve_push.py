@@ -109,7 +109,7 @@ def _run_record_match(cve):
             "description":row.description,"severity":row.severity,
             "disclosure":row.disclosure,"url":row.url,
             "primary_match":"采集器CVE" in columns,
-            "outcome":row.outcome,
+            "outcome":row.outcome,"filter_reason":row.reason,
         }
 
 
@@ -225,6 +225,8 @@ def resolve_cve(cve):
             result=_raw_item(cve,match)
         result["earliest_run_id"]=match["run_id"]
         result["matched_columns"]=match["matched_columns"]
+        result["match_outcome"]=match["outcome"]
+        result["match_filter_reason"]=match["filter_reason"]
         result["lookup_origin"]="运行记录"
         return result
     if local and local.get("title") and local.get("severity") in KNOWN_LEVELS:
@@ -313,6 +315,8 @@ def lookup_manual_cve(cve: str):
         "source":item.get("from") or "未知",
         "ready":_ready(item),"earliest_run_id":item.get("earliest_run_id"),
         "matched_columns":item.get("matched_columns") or [],
+        "match_outcome":item.get("match_outcome") or "",
+        "match_filter_reason":item.get("match_filter_reason") or "",
         "lookup_origin":item.get("lookup_origin") or item.get("from")}}
 
 
