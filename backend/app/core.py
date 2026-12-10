@@ -12,7 +12,27 @@ from sqlalchemy import create_engine, String, Text, Boolean, DateTime, Integer, 
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, Session
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./cve.db")
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {})
+engine = create_engine(
+    DATABASE_URL,
+    connect_args={"check_same_thread": False, "timeout": 30}
+    if DATABASE_URL.startswith("sqlite") else {},
+)
+
+if engine.dialect.name == "sqlite":
+    @event.listens_for(engine, "connect")
+    def _configure_sqlite_connection(dbapi_connection, connection_record):
+        # Keep short write contention from becoming an immediate monitor failure.
+        dbapi_connection.execute("PRAGMA busy_timeout=30000")
+
+    # WAL allows reads alongside writes; do not alter SCC_TT's source database.
+    # Enabling WAL is idempotent and performed before application tables load.
+    with engine.connect() as connection:
+        mode = connection.exec_driver_sql("PRAGMA journal_mode=WAL").scalar()
+        if str(mode).lower() != "wal":
+            import logging
+            logging.getLogger(__name__).warning(
+                "SQLite WAL was not enabled (journal_mode=%s)", mode
+            )
 
 def _disclosure_timestamp(value):
     """Normalize RSS RFC2822 dates and ISO8601 dates for reliable sorting."""
