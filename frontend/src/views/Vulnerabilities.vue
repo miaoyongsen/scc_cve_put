@@ -254,7 +254,7 @@ async function deleteReviews(ids){
 }
 async function deleteSelectedReviews(){await deleteReviews([...checkedReviewIds.value])}
 async function deleteOneReview(row){await deleteReviews([row.id])}
-function displayReviewTitle(title){return String(title||'').replace(/^\\[待核实\\s+CVE-\\d{4}-\\d{4,}\\]\\s*/i,'')}
+function displayReviewTitle(title){return String(title||'').replace(/^\[待核实\s+CVE-\d{4}-\d{4,}\]\s*/i,'')}
 const reviewColumns=[
   {type:'selection',multiple:true,fixed:'left',disabled:r=>r.review_status!=='pending'},
   {title:'操作',key:'actions',width:240,fixed:'left',render:r=>r.review_status!=='pending'
@@ -267,7 +267,7 @@ const reviewColumns=[
     ])},
   {title:'审核状态',key:'review_status',width:110,render:r=>h(NTag,{size:'small',type:r.review_status==='pending'?'warning':r.review_status==='queued'?'info':'default'},()=>({pending:'待审核',queued:'等待发送',rejected:'已忽略'})[r.review_status]||r.review_status)},
   {title:'处理时间',key:'reviewed_at',width:180,render:r=>r.reviewed_at?formatDate(r.reviewed_at):'—'},
-  {title:'漏洞标题',key:'title',minWidth:240,render:r=>h('span',{style:{whiteSpace:'normal',overflowWrap:'anywhere'}},r.title||'—')},
+  {title:'漏洞标题',key:'title',minWidth:240,render:r=>h('span',{style:{whiteSpace:'normal',overflowWrap:'anywhere'}},displayReviewTitle(r.title)||'—')},
   {title:'CVE',key:'cve',width:155,render:r=>r.cve||'—'},
   {title:'危害等级',key:'severity',width:95,render:r=>r.severity||'未知'},
   {title:'AI 等级建议',key:'review_ai',width:160,render:r=>{
