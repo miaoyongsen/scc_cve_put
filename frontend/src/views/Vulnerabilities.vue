@@ -186,7 +186,7 @@ async function startReviewAi(){
   if(!checkedReviewIds.value.length||reviewAiRunning.value)return
   if(!reviewAiSkill.value){msg.warning('请先在公共配置 → Skill 配置中关联“人工审核批量 AI 研判” Skill');return}
   const rows=pending.value.filter(r=>checkedReviewIds.value.includes(r.id))
-  const eligible=rows.filter(r=>r.review_status==='pending' && r.severity==='未知' && /^CVE-\\d{4}-\\d{4,}$/i.test(r.cve||''))
+  const eligible=rows.filter(r=>r.review_status==='pending' && r.severity==='未知' && /^CVE-\d{4}-\d{4,}$/i.test(r.cve||''))
   if(!eligible.length){msg.warning('选中记录没有符合条件的项目：需要合法 CVE、等级未知、状态待审核');return}
   if(!confirm('将 '+eligible.length+' 条符合条件的 CVE 交给 AI 批量核验？不会自动修改等级或推送。'))return
   try{
