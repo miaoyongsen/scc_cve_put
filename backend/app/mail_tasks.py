@@ -356,7 +356,7 @@ def edit_draft(id:int,body:DraftInput):
 
 @router.post("/generate")
 def generate_alert(body:GenerateInput):
-    from .ai_config import AISettings, Skill, compose_skill_prompt
+    from .ai_config import AISettings, Skill, compose_skill_prompt, record_ai_call
     from .core import Vulnerability,serialize
     cve=body.cve.strip().upper()
     if not re.fullmatch(r"CVE-\d{4}-\d{4,}",cve):
@@ -398,8 +398,12 @@ def generate_alert(body:GenerateInput):
         raw=response.json()["choices"][0]["message"]["content"]
         output=AlertData.model_validate_json(raw)
         output.cve_id=cve
+        record_ai_call("CVE 邮件 AI 填充",cve=cve,source="邮件推送",
+            model=model,status="success",result=output.model_dump())
         return {"code":0,"data":output.model_dump()}
-    except Exception:
+    except Exception as exc:
+        record_ai_call("CVE 邮件 AI 填充",cve=cve,source="邮件推送",
+            model=model,status="failed",error=type(exc).__name__)
         raise HTTPException(502,"AI 生成或 JSON 校验失败，原表单内容未被修改")
 
 @router.post("/tasks/{id}/send")
