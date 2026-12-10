@@ -128,7 +128,18 @@ def _verified_official_advisory(cve,url,claimed):
         for value in scores:
             grade=_grade(float(value))
             if grade==claimed:return (grade,url,"官方公告 CVSS "+value)
-        # When there is no explicit CVSS grade, do not infer severity from the title.
+        # Explicit vendor severity may be accepted if exactly this one CVE
+        # occurs on the page. Do not infer ratings from its vulnerability name.
+        mentioned={x.upper() for x in re.findall(r"CVE-\d{4}-\d{4,}",page,re.I)}
+        if mentioned=={cve}:
+            label=re.search(
+                r"(?:Severity|Risk level|危害等级|严重程度)\s*[:：-]\s*"
+                r"(Critical|High|Medium|Moderate|Low|严重|高危|中危|低危)\b",
+                snippet,re.I)
+            if label:
+                stated=GRADE_EN.get(label.group(1).upper(),label.group(1))
+                if stated==claimed:
+                    return (stated,url,"厂商官方公告明确标注等级")
         return None
     except (httpx.HTTPError,ValueError,UnicodeError) as exc:
         log.info("Vendor advisory validation failed %s %s",cve,type(exc).__name__)
