@@ -624,7 +624,9 @@ def bulk_delete_vulnerabilities(body: BulkDeleteInput):
             ai_deleted+=db.execute(
                 delete(AIAnalysis).where(AIAnalysis.vuln_key.in_(group))
             ).rowcount or 0
+        from .review_ai import ReviewAIResult
         for group in chunks(affected_ids):
+            db.execute(delete(ReviewAIResult).where(ReviewAIResult.vulnerability_id.in_(group)))
             review_deleted+=db.execute(
                 delete(Review).where(Review.vulnerability_id.in_(group))
             ).rowcount or 0
