@@ -270,6 +270,12 @@ def _collect_configured_sources(progress=None):
                     update_raw_item(raw_id,outcome="重复",reason="已有记录或重复 CVE")
                     detail["duplicates"].append({"title":item.get("title"),"cve":item.get("cve"),"reason":"已有记录或重复 CVE"})
                 if tier=="review":detail["pending"].append({"title":item.get("title"),"cve":item.get("cve")})
+                from .extra_cve_review import queue_secondary_cves
+                secondary=queue_secondary_cves(item)
+                if secondary:
+                    summary["review_count"]+=len(secondary)
+                    detail["review_count"]+=len(secondary)
+                    detail["pending"].extend({"title":x["title"],"cve":x["cve"]} for x in secondary)
                 log_run(item,tier,"待推送" if notify else ("待审核" if tier=="review" else "未推送"),matched or "")
                 if notify:
                     try:
