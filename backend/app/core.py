@@ -281,6 +281,48 @@ def database_archive():
     from .db_archive import archive_logs
     return {"code":0,"data":archive_logs()}
 
+def _run_metrics(db,run_ids):
+    """Raw pre-filter snapshots give one auditable decision per source item."""
+    if not run_ids:
+        return {}
+    rows=db.execute(select(RawCollectionItem.run_id,RawCollectionItem.outcome,func.count())
+        .where(RawCollectionItem.run_id.in_(run_ids))
+        .group_by(RawCollectionItem.run_id,RawCollectionItem.outcome)).all()
+    result={}
+    for rid,outcome,count in rows:
+        m=result.setdefault(rid,{"collected":0,"filtered":0,"accepted":0,"unclassified":0,
+            "filtered_reasons":{},"outcomes":{}})
+        outcome=str(outcome or "未处理")
+        m["collected"]+=count
+        m["outcomes"][outcome]=m["outcomes"].get(outcome,0)+count
+        is_filtered=(outcome.startswith("过滤") or outcome in (
+            "时间缺失，跳过","超出24小时，跳过","发布时间异常，跳过","发布时间无效，跳过"))
+        if is_filtered:
+            m["filtered"]+=count
+            m["filtered_reasons"][outcome]=m["filtered_reasons"].get(outcome,0)+count
+        elif outcome=="未处理":
+            m["unclassified"]+=count
+        else:
+            m["accepted"]+=count
+    return result
+
+
+def _summary_metrics(summary,metrics):
+    """Fallback for older runs without raw snapshots; never invent a breakdown."""
+    if metrics is not None:
+        return metrics
+    details=summary.get("details") or []
+    total=summary.get("items")
+    if total is None:
+        total=sum(x.get("items",x.get("count",0)) or 0 for x in details)
+    filtered=sum((x.get("filtered") if x.get("filtered") is not None else
+        sum(x.get(k,0) or 0 for k in
+            ("filtered_severity","filtered_date","filtered_keyword","filtered_rule","missing_date")))
+        for x in details)
+    return {"collected":total,"filtered":filtered,"accepted":max(0,total-filtered),
+        "unclassified":0,"filtered_reasons":{},"outcomes":{},"historical_estimate":True}
+
+
 @app.get("/api/v1/collection-runs",dependencies=[Depends(auth)])
 def collection_runs(page:int=1,size:int=20):
     import json
@@ -289,13 +331,21 @@ def collection_runs(page:int=1,size:int=20):
         total=db.scalar(select(func.count()).select_from(CollectionRun))
         runs=db.scalars(select(CollectionRun).order_by(CollectionRun.id.desc()).offset((page-1)*size).limit(size)).all()
         ids=[row.id for row in runs]
-        raw_counts=dict(db.execute(select(RawCollectionItem.run_id,func.count()).where(
-            RawCollectionItem.run_id.in_(ids)).group_by(RawCollectionItem.run_id)).all()) if ids else {}
-        return {"code":0,"data":{"total":total,"page":page,"list":[{
-            "id":r.id,"started_at":r.started_at,"ended_at":r.ended_at,
-            "mode":r.mode,"status":r.status,"summary":json.loads(r.summary or "{}"),
-            "raw_count":raw_counts.get(r.id,0)
-        } for r in runs]}}
+        counts=_run_metrics(db,ids)
+        entries=[]
+        for r in runs:
+            summary=json.loads(r.summary or "{}")
+            metrics=_summary_metrics(summary,counts.get(r.id))
+            # Avoid shipping hundreds of source events and duplicate titles in every list row.
+            compact={k:v for k,v in summary.items() if k!="details"}
+            compact["details"]=[{k:v for k,v in d.items() if k not in
+                ("duplicates","pushed","pending","events","stderr")} for d in summary.get("details") or []]
+            entries.append({"id":r.id,"started_at":r.started_at,"ended_at":r.ended_at,
+                "mode":r.mode,"status":r.status,"summary":compact,
+                "raw_count":metrics["collected"] if r.id in counts else 0,
+                "metrics":metrics})
+        return {"code":0,"data":{"total":total,"page":page,"list":entries}}
+
 
 @app.get("/api/v1/collection-runs/{run_id}/raw.xlsx",dependencies=[Depends(auth)])
 def download_collection_raw_xlsx(run_id:int):
@@ -319,24 +369,38 @@ def download_collection_raw_xlsx(run_id:int):
 
 
 @app.get("/api/v1/collection-runs/{run_id}",dependencies=[Depends(auth)])
-def collection_run_detail(run_id:int):
+def collection_run_detail(run_id:int,item_page:int=1,item_size:int=20):
     import json
+    item_page=max(1,item_page)
+    item_size=min(100,max(1,item_size))
     with Session(engine) as db:
         r=db.get(CollectionRun,run_id)
         if not r:raise HTTPException(404,"运行记录不存在")
-        rows=db.scalars(select(RunRecord).where(RunRecord.run_id==run_id).order_by(RunRecord.id)).all()
         summary=json.loads(r.summary or "{}")
+        metrics=_summary_metrics(summary,_run_metrics(db,[run_id]).get(run_id))
+        # Use the same event pagination for large RSS/Python runs, rather than
+        # fetching every log row before opening the dialog.
+        article_events=[event for source in summary.get("details") or []
+            for event in source.get("events") or []]
+        if article_events:
+            query=select(RunRecord).where(RunRecord.run_id==run_id,RunRecord.tier!="article")
+        else:
+            query=select(RunRecord).where(RunRecord.run_id==run_id)
+        log_count=db.scalar(select(func.count()).select_from(query.subquery())) or 0
+        event_total=log_count+len(article_events)
+        start=(item_page-1)*item_size
+        stop=start+item_size
+        log_offset=min(start,log_count)
+        log_limit=max(0,min(stop,log_count)-log_offset)
+        rows=(db.scalars(query.order_by(RunRecord.id).offset(log_offset).limit(log_limit)).all()
+              if log_limit else [])
         items=[{"id":x.id,"source":x.source,"title":x.title,"cve":x.cve,
             "tier":x.tier,"status":x.status,"detail":x.detail,"url":x.url} for x in rows]
-        # Security-article events are also stored in the run summary. Prefer this
-        # one-row-per-article audit trail over intermediate push-state log rows.
-        article_events=[]
-        for source in summary.get("details") or []:
-            article_events.extend(source.get("events") or [])
-        if article_events:
-            items=[x for x in items if x.get("tier")!="article"]+article_events
+        if stop>log_count:
+            items.extend(article_events[max(0,start-log_count):max(0,stop-log_count)])
         return {"code":0,"data":{"id":r.id,"started_at":r.started_at,"ended_at":r.ended_at,
-            "mode":r.mode,"status":r.status,"summary":summary,"items":items}}
+            "mode":r.mode,"status":r.status,"summary":summary,"metrics":metrics,
+            "items":items,"item_total":event_total,"item_page":item_page,"item_size":item_size}}
 
 @app.get("/api/v1/run-records", dependencies=[Depends(auth)])
 def list_run_records(page:int=1,size:int=30,tier:str="",status:str="",q:str=""):
