@@ -16,7 +16,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 
 from .core import Base, engine, auth, Vulnerability
 from .review import Review
-from .ai_config import AISettings, Skill, compose_skill_prompt
+from .ai_config import AISettings, Skill, ReviewSkillBinding, compose_skill_prompt
 
 router=APIRouter(prefix="/api/v1/reviews/ai",dependencies=[Depends(auth)])
 CVE_PATTERN=re.compile(r"CVE-\d{4}-\d{4,}",re.I)
@@ -201,8 +201,11 @@ def _work(job_id,records,skill_info,model,key):
 def start_review_ai(body:StartBatch):
     ids=list(dict.fromkeys(body.ids))
     with Session(engine) as db:
-        skill=db.get(Skill,body.skill_id)
-        if not skill:raise HTTPException(422,"请选择已保存的人工审核 Skill")
+        binding=db.get(ReviewSkillBinding,1)
+        if not binding or not binding.skill_id or body.skill_id!=binding.skill_id:
+            raise HTTPException(422,"请先在公共配置 → Skill 配置中绑定人工审核 Skill")
+        skill=db.get(Skill,binding.skill_id)
+        if not skill:raise HTTPException(422,"已绑定的人工审核 Skill 不存在")
         settings=db.get(AISettings,1)
         if not settings or not settings.api_key:
             raise HTTPException(422,"请先在 AI 配置中保存 DeepSeek API Key")
