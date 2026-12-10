@@ -254,6 +254,7 @@ async function deleteReviews(ids){
 }
 async function deleteSelectedReviews(){await deleteReviews([...checkedReviewIds.value])}
 async function deleteOneReview(row){await deleteReviews([row.id])}
+function displayReviewTitle(title){return String(title||'').replace(/^\\[待核实\\s+CVE-\\d{4}-\\d{4,}\\]\\s*/i,'')}
 const reviewColumns=[
   {type:'selection',multiple:true,fixed:'left',disabled:r=>r.review_status!=='pending'},
   {title:'操作',key:'actions',width:240,fixed:'left',render:r=>r.review_status!=='pending'
