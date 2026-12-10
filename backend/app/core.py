@@ -26,13 +26,20 @@ if engine.dialect.name == "sqlite":
 
     # WAL allows reads alongside writes; do not alter SCC_TT's source database.
     # Enabling WAL is idempotent and performed before application tables load.
-    with engine.connect() as connection:
-        mode = connection.exec_driver_sql("PRAGMA journal_mode=WAL").scalar()
-        if str(mode).lower() != "wal":
-            import logging
-            logging.getLogger(__name__).warning(
-                "SQLite WAL was not enabled (journal_mode=%s)", mode
-            )
+    try:
+        with engine.connect() as connection:
+            mode = connection.exec_driver_sql("PRAGMA journal_mode=WAL").scalar()
+            if str(mode).lower() != "wal":
+                import logging
+                logging.getLogger(__name__).warning(
+                    "SQLite WAL was not enabled (journal_mode=%s)", mode
+                )
+    except Exception:
+        # A concurrently busy DB must not prevent the API from starting.
+        import logging
+        logging.getLogger(__name__).exception(
+            "Could not switch SQLite to WAL on startup; busy timeout remains enabled"
+        )
 
 def _disclosure_timestamp(value):
     """Normalize RSS RFC2822 dates and ISO8601 dates for reliable sorting."""
