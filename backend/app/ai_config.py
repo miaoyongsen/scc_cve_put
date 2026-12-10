@@ -35,6 +35,37 @@ class AIAnalysis(Base):
     status:Mapped[str]=mapped_column(String(20),default="success")
     error:Mapped[str]=mapped_column(Text,default="")
     created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),default=lambda:datetime.now(timezone.utc))
+class AICallLog(Base):
+    """Shared immutable history for successful and failed AI invocations."""
+    __tablename__="ai_call_logs"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    scene:Mapped[str]=mapped_column(String(80),nullable=False,index=True)
+    cve:Mapped[str]=mapped_column(String(50),default="",index=True)
+    source:Mapped[str]=mapped_column(String(120),default="")
+    model:Mapped[str]=mapped_column(String(120),default="")
+    status:Mapped[str]=mapped_column(String(20),default="success")
+    result:Mapped[str]=mapped_column(Text,default="")
+    error:Mapped[str]=mapped_column(Text,default="")
+    batch_id:Mapped[str]=mapped_column(String(90),default="")
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),default=lambda:datetime.now(timezone.utc))
+
+
+def record_ai_call(scene,cve="",source="",model="",status="success",result="",error="",batch_id=""):
+    """Persist AI call result separately from business state; no keys/prompts."""
+    import json
+    try:
+        if not isinstance(result,str):result=json.dumps(result,ensure_ascii=False,default=str)
+        with Session(engine) as db:
+            db.add(AICallLog(scene=str(scene)[:80],cve=str(cve or "").upper()[:50],
+                source=str(source or "")[:120],model=str(model or "")[:120],
+                status=status,result=result or "",error=str(error or "")[:2000],
+                batch_id=str(batch_id or "")[:90]))
+            db.commit()
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("Failed to persist AI audit log")
+
+
 Base.metadata.create_all(engine)
 if "api_key" not in {c["name"] for c in inspect(engine).get_columns("ai_settings")}:
     with engine.begin() as conn:
@@ -232,10 +263,41 @@ def get_analysis_by_cve(cve:str):
         return {"code":0,"data":{"result":row.result,"status":row.status,"error":row.error,"model":row.model,"created_at":row.created_at}}
 
 @router.get("/results")
-def analysis_results(limit:int=50):
+def analysis_results(limit:int=100):
+    """Combined AI history: legacy post-push, email and batch review."""
+    from .review_ai import ReviewAIResult
+    size=min(max(limit,1),500)
     with Session(engine) as db:
-        rows=db.query(AIAnalysis).order_by(AIAnalysis.created_at.desc()).limit(min(max(limit,1),200)).all()
-        return {"code":0,"data":[{"key":r.vuln_key,"source":r.source,"model":r.model,"result":r.result,"status":r.status,"error":r.error,"created_at":r.created_at} for r in rows]}
+        logs=db.query(AICallLog).order_by(AICallLog.created_at.desc()).limit(size).all()
+        recorded=[{
+            "key":"call-"+str(r.id),"cve":r.cve,"scene":r.scene,
+            "source":r.source,"model":r.model,"status":r.status,
+            "result":r.result,"error":r.error,"created_at":r.created_at,
+            "batch_id":r.batch_id
+        } for r in logs]
+        legacy=db.query(AIAnalysis).order_by(AIAnalysis.created_at.desc()).limit(size).all()
+        old=[{"key":"legacy-"+str(r.id),"cve":r.vuln_key,
+            "scene":"CVE 推送 AI 研判","source":r.source,"model":r.model,
+            "status":r.status,"result":r.result,"error":r.error,
+            "created_at":r.created_at,"batch_id":""} for r in legacy]
+        # Preexisting review results are kept in their original table.
+        # New runs are also logged to ai_call_logs, so avoid double display.
+        review=db.query(ReviewAIResult).order_by(ReviewAIResult.created_at.desc()).limit(size).all()
+        recorded_review={(r.cve,r.batch_id) for r in logs if r.scene=="人工审核 AI 研判"}
+        prior=[{"key":"review-"+str(r.id),"cve":r.cve,
+            "scene":"人工审核 AI 研判（历史结果）","source":"待人工审核",
+            "model":"—","status":"success" if r.severity!="无法判断" else "unknown",
+            "result":__import__("json").dumps({
+                "cve_id":r.cve,"severity":r.severity,"evidence_url":r.evidence_url,
+                "verification":r.verification},ensure_ascii=False),
+            "error":"","created_at":r.created_at,"batch_id":""}
+            for r in review
+            if not any(x.scene=="人工审核 AI 研判" and x.cve==r.cve
+                and x.created_at>=r.created_at for x in logs)]
+        all_rows=recorded+old+prior
+        all_rows.sort(key=lambda x:x["created_at"] or datetime.min.replace(tzinfo=timezone.utc),
+            reverse=True)
+        return {"code":0,"data":all_rows[:size]}
 
 def ai_enabled():
     with Session(engine) as db:
