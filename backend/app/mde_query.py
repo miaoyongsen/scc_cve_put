@@ -202,3 +202,61 @@ def run_query(body:QueryInput):
         raise HTTPException(422,"请填写 KQL 查询语句")
     result=_hunting_query(query)
     return {"code":0,"data":result}
+
+CVE_ID_PATTERN=re.compile(r"^CVE-\\d{4}-\\d{4,}$",re.I)
+
+
+class CVELookupInput(BaseModel):
+    cve: str=Field(min_length=13,max_length=32)
+
+
+@router.post("/cve-lookup")
+def cve_lookup(body:CVELookupInput):
+    """Return a precise device count and the first ten matching devices.
+
+    MDE TVM findings may contain multiple software rows for the same device.
+    Group by DeviceId so the table and total both represent unique devices.
+    """
+    cve=body.cve.strip().upper()
+    if not CVE_ID_PATTERN.fullmatch(cve):
+        raise HTTPException(422,"请输入合法 CVE 编号，例如 CVE-2026-142748")
+
+    base=(
+        'DeviceTvmSoftwareVulnerabilities\n'
+        '| where CveId =~ "'+cve+'"\n'
+        '| where isnotempty(DeviceId)\n'
+    )
+    # Exact distinct-device total (not dcount approximation), independent
+    # of the ten displayed devices.
+    count_query=base+'| summarize by DeviceId\n| count'
+    detail_query=(base+
+        '| summarize DeviceName=take_any(DeviceName), '
+        'OSPlatform=take_any(OSPlatform), '
+        'SoftwareVendor=take_any(SoftwareVendor), '
+        'SoftwareName=take_any(SoftwareName), '
+        'SoftwareVersion=take_any(SoftwareVersion), '
+        'VulnerabilitySeverityLevel=take_any(VulnerabilitySeverityLevel), '
+        'RecommendedSecurityUpdate=take_any(RecommendedSecurityUpdate) by DeviceId\n'
+        '| order by DeviceName asc\n'
+        '| take 10'
+    )
+    total_response=_hunting_query(count_query)
+    total_rows=total_response["rows"]
+    if len(total_rows)!=1 or not isinstance(total_rows[0],dict):
+        raise HTTPException(502,"MDE 受影响设备统计结果格式异常")
+    count_value=next((v for k,v in total_rows[0].items()
+                      if str(k).lower() in ("count_","count","total")),None)
+    if count_value is None and len(total_rows[0])==1:
+        count_value=next(iter(total_rows[0].values()))
+    try:
+        total=int(count_value)
+    except (TypeError,ValueError):
+        raise HTTPException(502,"MDE 返回的设备总数无效")
+    if total<0:raise HTTPException(502,"MDE 返回的设备总数无效")
+    details=_hunting_query(detail_query)["rows"] if total else []
+    return {"code":0,"data":{
+        "cve":cve,"total":total,"returned":len(details),
+        "limit":10,"rows":details,
+        "status":"affected" if total else "not_detected",
+        "notice":"数据来自 MDE 当前漏洞管理评估；查询为0不代表资产绝对安全。若同一设备存在多个受影响软件，此处只展示其中一个软件条目。"
+    }}
