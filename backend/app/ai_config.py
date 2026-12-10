@@ -20,6 +20,11 @@ class Skill(Base):
     name:Mapped[str]=mapped_column(String(120))
     instructions:Mapped[str]=mapped_column(Text)
     output_format:Mapped[str]=mapped_column(Text,default="")
+class ReviewSkillBinding(Base):
+    __tablename__="review_skill_bindings"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    skill_id:Mapped[int]=mapped_column(Integer,default=0)
+
 class AIAnalysis(Base):
     __tablename__="ai_analysis_results"
     id:Mapped[int]=mapped_column(Integer,primary_key=True)
@@ -77,6 +82,7 @@ def save_settings(body:SettingsInput):
     return {"code":0}
 class SkillBindingsInput(BaseModel):
     cve_push: int=Field(default=0,ge=0)
+    review_ai: int=Field(default=0,ge=0)
 
 
 @router.get("/skill-bindings")
@@ -86,7 +92,8 @@ def get_skill_bindings():
         config=db.get(AISettings,1)
         mail=db.get(MailSettings,1)
         return {"code":0,"data":{"cve_push":config.active_skill if config else 0,
-            "mail_skill":mail.skill_id if mail else 0}}
+            "mail_skill":mail.skill_id if mail else 0,
+            "review_ai":(db.get(ReviewSkillBinding,1).skill_id if db.get(ReviewSkillBinding,1) else 0)}}
 
 
 @router.put("/skill-bindings")
@@ -99,6 +106,13 @@ def save_skill_bindings(body:SkillBindingsInput):
             config=AISettings(id=1)
             db.add(config)
         config.active_skill=body.cve_push
+        if body.review_ai and not db.get(Skill,body.review_ai):
+            raise HTTPException(422,"选择的人工审核 Skill 不存在")
+        binding=db.get(ReviewSkillBinding,1)
+        if not binding:
+            binding=ReviewSkillBinding(id=1)
+            db.add(binding)
+        binding.skill_id=body.review_ai
         db.commit()
     return {"code":0}
 
@@ -109,10 +123,12 @@ def get_skills():
     with Session(engine) as db:
         config=db.get(AISettings,1)
         mail=db.get(MailSettings,1)
+        bound=db.get(ReviewSkillBinding,1)
         return {"code":0,"data":[{"id":r.id,"name":r.name,"instructions":r.instructions,
             "output_format":r.output_format,"usage":
             (["CVE AI研判"] if config and config.active_skill==r.id else [])+
-            (["CVE邮件 AI填充"] if mail and mail.skill_id==r.id else [])}
+            (["CVE邮件 AI填充"] if mail and mail.skill_id==r.id else [])+
+            (["人工审核 AI 研判"] if bound and bound.skill_id==r.id else [])}
             for r in db.query(Skill).order_by(Skill.id.desc()).all()]}
 
 @router.post("/skills")
@@ -136,7 +152,8 @@ def remove_skill(skill_id:int):
         settings=db.get(AISettings,1)
         from .mail_tasks import MailSettings
         mail=db.get(MailSettings,1)
-        if (settings and settings.active_skill==skill_id) or (mail and mail.skill_id==skill_id):
+        binding=db.get(ReviewSkillBinding,1)
+        if (settings and settings.active_skill==skill_id) or (mail and mail.skill_id==skill_id) or (binding and binding.skill_id==skill_id):
             raise HTTPException(409,"该 Skill 正在被业务调用，请先解除关联")
         db.delete(row);db.commit()
     return {"code":0}
