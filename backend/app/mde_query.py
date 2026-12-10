@@ -214,7 +214,7 @@ class CVELookupInput(BaseModel):
 def cve_lookup(body:CVELookupInput):
     """Return a precise device count and the first ten matching devices.
 
-    MDE TVM findings may contain multiple software rows for the same device.
+    Region comes from the latest DeviceInfo.Site when available.\n    MDE TVM findings may contain multiple software rows for the same device.
     Group by DeviceId so the table and total both represent unique devices.
     """
     cve=body.cve.strip().upper()
@@ -238,7 +238,14 @@ def cve_lookup(body:CVELookupInput):
         'VulnerabilitySeverityLevel=take_any(VulnerabilitySeverityLevel), '
         'RecommendedSecurityUpdate=take_any(RecommendedSecurityUpdate) by DeviceId\n'
         '| order by DeviceName asc\n'
-        '| take 10'
+        '| take 10\n'
+        '| join kind=leftouter (\n'
+        '    DeviceInfo\n'
+        '    | summarize arg_max(Timestamp, *) by DeviceId\n'
+        '    | project DeviceId, Region=tostring(column_ifexists("Site", ""))\n'
+        ') on DeviceId\n'
+        '| project DeviceName, DeviceId, Region, OSPlatform, SoftwareVendor, '
+        'SoftwareName, SoftwareVersion, VulnerabilitySeverityLevel, RecommendedSecurityUpdate'
     )
     total_response=_hunting_query(count_query)
     total_rows=total_response["rows"]
