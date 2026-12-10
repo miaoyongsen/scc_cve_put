@@ -55,7 +55,7 @@ def queue_secondary_cves(item):
             record=Vulnerability(
                 key=key,
                 cve=cve,
-                title=("[待核实 "+cve+"] "+str(item.get("title") or "") )[:500],
+                title=str(item.get("title") or cve)[:500],
                 description=("正文发现额外CVE "+cve+"；采集器主CVE为 "+
                     str(item.get("cve") or "")+"。请确认此CVE是否为本文实际漏洞，"
                     "并单独核实其危害等级和影响范围。\n\n"+
