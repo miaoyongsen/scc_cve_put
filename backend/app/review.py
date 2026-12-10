@@ -55,7 +55,7 @@ router=APIRouter(prefix="/api/v1/reviews",dependencies=[Depends(auth)])
 @router.get("")
 def pending_reviews():
     with Session(engine) as db:
-        records=db.scalars(select(Review).where(Review.status.in_(("pending","queued","rejected"))).order_by(Review.id.desc())).all()
+        records=db.scalars(select(Review).where(Review.status.in_(("pending","queued","rejected","recorded"))).order_by(Review.id.desc())).all()
         return {"code":0,"data":[{**serialize(db.get(Vulnerability,r.vulnerability_id)),"matched_keyword":r.matched_keyword,"review_status":r.status,"reviewed_at":r.reviewed_at} for r in records],"message":"success"}
 
 class PendingDeleteInput(BaseModel):
@@ -123,6 +123,37 @@ def _delete_pending_records(ids: list[int]):
             "deleted_crawler_findings":len(raw_ids),
             "cves":sorted(cves),
         }
+
+
+class BulkRecordInput(BaseModel):
+    ids: list[int]=Field(...,min_length=1,max_length=500)
+
+
+@router.post("/bulk-record")
+def bulk_record_only(body: BulkRecordInput):
+    """Archive selected pending reviews in vulnerability monitoring without delivery.
+
+    'recorded' is distinct from 'approved' or 'queued'; final sender rejects
+    these CVEs even when new RSS/Python sources are collected later.
+    """
+    ids=list(dict.fromkeys(body.ids))
+    with Session(engine) as db:
+        rows=db.execute(select(Review,Vulnerability)
+            .join(Vulnerability,Review.vulnerability_id==Vulnerability.id)
+            .where(Vulnerability.id.in_(ids))).all()
+        if len(rows)!=len(ids) or any(review.status!="pending" for review,_ in rows):
+            raise HTTPException(409,"选中内容含非待审核或不存在的记录，请刷新后重试")
+        now=datetime.now(timezone.utc)
+        for review,vuln in rows:
+            review.status="recorded"
+            review.reviewed_at=now
+            # This is an archive-only operation: never claim a successful push.
+            # Keep vuln.wecom_sent and vuln.pushed unchanged.
+        db.commit()
+        items=[serialize(vuln) for _,vuln in rows]
+    for item in items:
+        log_run(item,"review","仅记录不推送","人工批量记录至漏洞监控，禁止自动推送")
+    return {"code":0,"data":{"recorded":len(items)},"message":"已记录到漏洞监控，未发送"}
 
 
 @router.post("/bulk-delete")
