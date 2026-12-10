@@ -728,6 +728,9 @@ app.include_router(dashboard_router)
 from .msoc_monitor import router as msoc_router
 app.include_router(msoc_router)
 
+from .mde_query import router as mde_router
+app.include_router(mde_router)
+
 from .email_config import router as email_router
 app.include_router(email_router)
 
