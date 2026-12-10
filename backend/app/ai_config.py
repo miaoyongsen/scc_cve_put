@@ -279,7 +279,9 @@ def analysis_results(limit:int=100):
         old=[{"key":"legacy-"+str(r.id),"cve":r.vuln_key,
             "scene":"CVE 推送 AI 研判","source":r.source,"model":r.model,
             "status":r.status,"result":r.result,"error":r.error,
-            "created_at":r.created_at,"batch_id":""} for r in legacy]
+            "created_at":r.created_at,"batch_id":""} for r in legacy
+            if not any(x.scene=="CVE 推送 AI 研判" and x.cve==r.vuln_key
+                for x in logs)]
         # Preexisting review results are kept in their original table.
         # New runs are also logged to ai_call_logs, so avoid double display.
         review=db.query(ReviewAIResult).order_by(ReviewAIResult.created_at.desc()).limit(size).all()
@@ -326,6 +328,9 @@ def queue_post_push_analysis(item):
         except IntegrityError:
             db.rollback()
             return False
+    with Session(engine) as db:
+        config=db.get(AISettings,1)
+        model_name=(config.model or "deepseek-chat") if config else "deepseek-chat"
     def run():
         with Session(engine) as db:
             row=db.query(AIAnalysis).filter_by(vuln_key=cve).first()
@@ -347,6 +352,9 @@ def queue_post_push_analysis(item):
                 row.error=error
                 row.created_at=datetime.now(timezone.utc)
                 db.commit()
+        record_ai_call("CVE 推送 AI 研判",cve=cve,
+            source=item.get("from") or "",model=model_name,
+            status=status,result=output,error=error)
     Thread(target=run,daemon=True,name="ai-"+cve).start()
     return True
 
