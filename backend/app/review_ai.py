@@ -16,7 +16,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 
 from .core import Base, engine, auth, Vulnerability
 from .review import Review
-from .ai_config import AISettings, Skill, ReviewSkillBinding, compose_skill_prompt
+from .ai_config import AISettings, Skill, ReviewSkillBinding, compose_skill_prompt, record_ai_call
 
 router=APIRouter(prefix="/api/v1/reviews/ai",dependencies=[Depends(auth)])
 CVE_PATTERN=re.compile(r"CVE-\d{4}-\d{4,}",re.I)
@@ -189,6 +189,12 @@ def _work(job_id,records,skill_info,model,key):
                     entry.verification=verification
                     entry.created_at=datetime.now(timezone.utc)
                     db.commit()
+                record_ai_call("人工审核 AI 研判",cve=row["cve_id"],
+                    source="待人工审核",model=model,
+                    status=("failed" if not mapping else ("success" if severity!="无法判断" else "unknown")),
+                    result={"cve_id":row["cve_id"],"severity":severity,
+                            "evidence_url":url,"verification":verification},
+                    batch_id=job_id)
                 done+=1
                 _update(job_id,completed=done,verified=verified_count,unknown=unknown_count,failed=failed)
         _update(job_id,status="done",stage="处理完成",completed=done,verified=verified_count,unknown=unknown_count,failed=failed)
