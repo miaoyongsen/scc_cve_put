@@ -63,6 +63,13 @@ def queue_message(item,message):
     if digest is None:return False
     kind="article" if item.get("content_type") in ("article","article_review") else "vulnerability"
     if kind=="vulnerability" and item.get("cve"):
+        from sqlalchemy.orm import Session
+        from .core import engine
+        from .notifications import recorded_without_delivery
+        with Session(engine) as db:
+            if recorded_without_delivery(db,item["cve"]):
+                return True  # handled without queuing or sending other channel messages
+    if kind=="vulnerability" and item.get("cve"):
         if any(old.get("cve")==item["cve"] for old,_ in digest[kind]):
             return True
     digest[kind].append((dict(item),message))
