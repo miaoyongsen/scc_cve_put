@@ -71,19 +71,29 @@ def _sheet(rows, data_rows=True):
     return "".join(output).encode("utf-8")
 
 
+CVE_TOKEN = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE)
+
+
+def raw_cve_columns(record):
+    """Return collector/extracted/additional CVEs using Excel export semantics."""
+    collector={v.upper() for v in CVE_TOKEN.findall(str(getattr(record,"cve","") or ""))}
+    extracted=[]
+    for value in (getattr(record,"title",""),getattr(record,"description",""),
+                  getattr(record,"payload","")):
+        for match in CVE_TOKEN.findall(str(value or "")):
+            cve=match.upper()
+            if cve not in extracted:
+                extracted.append(cve)
+    additional=[v for v in extracted if v not in collector]
+    return collector,extracted,additional
+
+
 def build_raw_collection_xlsx(records, run_id, mode):
     """One row for every parsed upstream result, including filtered results."""
     values = []
     for n, record in enumerate(records, 1):
         data={column:getattr(record,column,"") for column in COLUMNS}
-        all_cves=[]
-        for value in (data["title"],data["description"],data["payload"]):
-            for match in re.findall(r"CVE-\d{4}-\d{4,}",str(value or ""),re.IGNORECASE):
-                value=match.upper()
-                if value not in all_cves:
-                    all_cves.append(value)
-        parsed={v.upper() for v in re.findall(r"CVE-\d{4}-\d{4,}",str(data["cve"] or ""),re.IGNORECASE)}
-        additional=[code for code in all_cves if code not in parsed]
+        parsed,all_cves,additional=raw_cve_columns(record)
         hint=("需检查：" + ", ".join(additional)) if additional else ""
         values.append([
             n,data["run_id"],data["source"],data["source_type"],data["content_type"],
