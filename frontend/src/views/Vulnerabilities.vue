@@ -12,6 +12,8 @@
       <n-descriptions-item label="查询来源">{{manualCveResult.source}}</n-descriptions-item>
       <n-descriptions-item label="最早运行编号"><n-space align="center"><n-tag v-if="manualCveResult.earliest_run_id" type="success">#{{manualCveResult.earliest_run_id}}</n-tag><span v-else>未找到对应运行记录</span><router-link v-if="manualCveResult.earliest_run_id" :to="{path:'/run-records',query:{run:manualCveResult.earliest_run_id}}" @click="showManualCve=false">查看运行记录</router-link><n-button v-if="manualCveResult.earliest_run_id" size="small" type="primary" secondary :loading="manualDownloading" @click="downloadManualCve">下载查询记录</n-button></n-space></n-descriptions-item>
       <n-descriptions-item v-if="manualCveResult.matched_columns?.length" label="命中的CVE列"><n-space><n-tag v-for="col in manualCveResult.matched_columns" :key="col" type="info">{{col}}</n-tag></n-space></n-descriptions-item>
+      <n-descriptions-item v-if="manualCveResult.earliest_run_id" label="处理结果">{{manualCveResult.match_outcome||"未记录"}}</n-descriptions-item>
+      <n-descriptions-item v-if="manualCveResult.earliest_run_id" label="过滤原因"><span style="white-space:pre-wrap;overflow-wrap:anywhere">{{manualCveResult.match_filter_reason||"无"}}</span></n-descriptions-item>
     </n-descriptions>
     <n-alert v-if="manualCveResult&&!manualCveResult.ready" type="warning">标题或危害等级不完整，暂时无法推送。</n-alert>
     <n-space justify="end">
