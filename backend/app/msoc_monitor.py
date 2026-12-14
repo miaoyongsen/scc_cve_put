@@ -495,8 +495,12 @@ def _format_delivery(row, template=DEFAULT_MESSAGE_TEMPLATE):
     if re.fullmatch(r"[A-Za-z0-9_-]{1,80}", ticket):
         link = ISM_BASE_URL + quote("/#ticket/" + ticket, safe="")
     fields = {key: str(values.get(key) or "") for key in TEMPLATE_FIELDS}
-    # Preserve visibility of unexpected formats without changing their stored JSON.
-    if not fields["disposal"]:
+    # The new SCC_TT protocol sends one nonempty logdata string. Use it
+    # as the complete message body; legacy six-field records still work.
+    logdata = values.get("logdata")
+    if isinstance(logdata, str) and logdata.strip():
+        fields["disposal"] = logdata
+    elif not fields["disposal"]:
         fields["disposal"] = str(row["content"])
     fields.update({
         "id": str(row["source_id"]),
