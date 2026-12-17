@@ -50,8 +50,8 @@ _state = {
     "last_captured_count": 0,
     "last_error": None,
 }
-_error_signature = ""
-_error_notified_at = 0.0
+_error_notify_lock = threading.Lock()
+_error_notified_at = {}
 
 
 class MSOCConfig(Base):
@@ -217,24 +217,39 @@ def _send_markdown(webhook, content):
     return True
 
 
+def _safe_error(message):
+    # HTTP client errors may include the complete robot URL with its secret key.
+    return re.sub(r"https://qyapi\.weixin\.qq\.com/cgi-bin/webhook/send\?[^\s'\"<>]+",
+                  "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?[已隐藏]", str(message),
+                  flags=re.IGNORECASE)
+
+
 def _notify_error(message):
-    global _error_signature, _error_notified_at
-    signature = str(message)[:500]
-    now = time.monotonic()
-    if signature == _error_signature and now - _error_notified_at < 900:
-        return
-    _error_signature, _error_notified_at = signature, now
-    try:
-        row = _config()
-        if row.error_enabled and row.error_webhook:
-            content = (
-                "## MSOC 监控异常告警\n"
-                "> **时间**：" + _now() + "\n"
-                "> **异常**：\n" + signature[:2500]
-            )
-            _send_markdown(row.error_webhook, content)
-    except Exception:
-        log.exception("MSOC error notification failed")
+    """Send independent robot alerts, at most once per error per 15 minutes."""
+    signature = _safe_error(message)[:2500]
+    # Keep concurrent background/manual requests from sending the same alert twice.
+    # Do not suppress subsequent attempts if the error robot itself failed.
+    with _error_notify_lock:
+        now = time.monotonic()
+        for key, notified_at in list(_error_notified_at.items()):
+            if now - notified_at >= 900:
+                del _error_notified_at[key]
+        if signature in _error_notified_at:
+            return
+        try:
+            row = _config()
+            if row.error_enabled and row.error_webhook:
+                content = (
+                    "## MSOC 监控异常告警\n"
+                    "> **时间**：" + _now() + "\n"
+                    "> **异常**：\n" + signature
+                )
+                for part in split_markdown(content, MAX_MESSAGE_BYTES):
+                    _send_markdown(row.error_webhook, part)
+                _error_notified_at[signature] = time.monotonic()
+        except Exception as exc:
+            # Alert delivery failure must not recursively generate another alert.
+            log.error("MSOC error notification failed: %s", _safe_error(exc))
 
 
 def _readonly_connection(path):
@@ -462,7 +477,7 @@ def _send_deliveries(deliveries, webhook):
             for part in split_markdown(body, MAX_MESSAGE_BYTES):
                 _send_markdown(webhook, part)
         except Exception as exc:
-            error_text = str(exc)[:2000]
+            error_text = _safe_error(exc)[:2000]
             with Session(engine) as db:
                 for item in group_rows:
                     delivery = db.get(MSOCDelivery, item["id"])
@@ -528,7 +543,6 @@ def poll_once():
 
 
 def _monitor_loop():
-    global _error_signature
     log.info("MSOC recent-window monitor worker started")
     while not _stop.is_set():
         try:
@@ -544,12 +558,11 @@ def _monitor_loop():
             try:
                 result = poll_once()
                 log.info("MSOC recent-window poll completed: %s", result)
-                _error_signature = ""
                 with _state_lock:
                     _state["last_error"] = None
             except Exception as exc:
-                message = str(exc)[:2500]
-                log.exception("MSOC polling or push failed")
+                message = _safe_error(exc)[:2500]
+                log.error("MSOC polling or push failed: %s", message)
                 try:
                     _save_status(last_error=message)
                 except Exception:
@@ -663,6 +676,7 @@ def get_status():
 def test_normal_push():
     config = _config()
     if not config.wecom_webhook:
+        _notify_error("MSOC 正常推送测试失败：正常推送 Webhook 未配置")
         raise HTTPException(422, "请先保存正常推送 Webhook")
     try:
         _send_markdown(
@@ -673,7 +687,9 @@ def test_normal_push():
             }),
         )
     except Exception as exc:
-        raise HTTPException(502, str(exc)[:500])
+        message = _safe_error(exc)
+        _notify_error("MSOC 正常推送测试失败：" + message)
+        raise HTTPException(502, message[:500])
     return {"code": 0, "data": {"success": True}}
 
 
@@ -688,7 +704,7 @@ def test_error_push():
             "## MSOC 异常告警测试\n> **状态**：连接成功\n> **时间**：" + _now(),
         )
     except Exception as exc:
-        raise HTTPException(502, str(exc)[:500])
+        raise HTTPException(502, _safe_error(exc)[:500])
     return {"code": 0, "data": {"success": True}}
 
 
@@ -698,8 +714,11 @@ def manual_poll():
         result = poll_once()
         return {"code": 0, "data": result}
     except Exception as exc:
-        message = str(exc)[:2500]
-        _save_status(last_error=message)
+        message = _safe_error(exc)[:2500]
+        try:
+            _save_status(last_error=message)
+        except Exception:
+            log.exception("MSOC error status could not be saved")
         with _state_lock:
             _state["last_error"] = message
         _notify_error(message)
@@ -876,6 +895,7 @@ def manually_push_log(month: str, record_id: int):
     try:
         config = _config()
         if not config.wecom_webhook:
+            _notify_error("MSOC 手动推送失败：正常推送 Webhook 未配置")
             raise HTTPException(422, "请先在 MSOC 推送配置中保存正常推送机器人 Webhook")
         source_db = _canonical_db_path(config.db_path)
         with Session(engine) as db:
@@ -899,12 +919,17 @@ def manually_push_log(month: str, record_id: int):
             for part in split_markdown(content, MAX_MESSAGE_BYTES):
                 _send_markdown(config.wecom_webhook, part)
         except Exception as exc:
-            with Session(engine) as db:
-                audit = db.get(MSOCManualPush, audit_id)
-                audit.status = "失败"
-                audit.error = str(exc)[:2000]
-                db.commit()
-            raise HTTPException(502, "手动推送失败：" + str(exc)[:300])
+            message = _safe_error(exc)
+            try:
+                with Session(engine) as db:
+                    audit = db.get(MSOCManualPush, audit_id)
+                    audit.status = "失败"
+                    audit.error = message[:2000]
+                    db.commit()
+            except Exception:
+                log.exception("MSOC manual push audit could not be saved")
+            _notify_error("MSOC 手动推送失败：" + message)
+            raise HTTPException(502, "手动推送失败：" + message[:300])
 
         sent_at = _now()
         with Session(engine) as db:
