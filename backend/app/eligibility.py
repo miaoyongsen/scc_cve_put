@@ -17,20 +17,31 @@ def keyword_matches(title, word):
         return re.search(r"(?<![A-Za-z0-9_.])php(?![A-Za-z0-9_])", title, re.IGNORECASE) is not None
     return word in title
 
-def matching_keywords(item, keywords=None):
-    """Return all configured keywords matching the title, in configured order.
+CVE_ONLY_TITLE = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE)
 
-    Uses the exact same matching semantics as evaluate(), including the
-    wildcard boundary and PHP-extension exceptions. Avoid duplicate tags.
+
+def keyword_text(item):
+    """Normally match title; if title is only a CVE, match description instead."""
+    title=str(item.get("title") or "").strip()
+    if CVE_ONLY_TITLE.fullmatch(title):
+        return str(item.get("description") or "").casefold()
+    return title.casefold()
+
+
+def matching_keywords(item, keywords=None):
+    """Return configured keywords matching the selected text, in order.
+
+    Both evaluate() and this function use keyword_text() so the recorded
+    matched keywords are identical to the actual filtering decision.
     """
     if keywords is None:
         keywords=whitelist_keywords()
-    title=(item.get("title") or "").casefold()
+    text=keyword_text(item)
     result=[]
     seen=set()
     for raw in keywords:
         word=str(raw).strip()
-        if word and word.casefold() not in seen and keyword_matches(title,word.casefold()):
+        if word and word.casefold() not in seen and keyword_matches(text,word.casefold()):
             result.append(word)
             seen.add(word.casefold())
     return result
@@ -59,8 +70,8 @@ def evaluate(item, config=None):
             return None,None,"missing_date"
         if published.astimezone(timezone.utc)<datetime.now(timezone.utc)-timedelta(hours=config["hours"]):
             return None,None,"date"
-    title=(item.get("title") or "").casefold()
-    direct=next((word for word in config["keywords"] if keyword_matches(title,word)),None)
+    text=keyword_text(item)
+    direct=next((word for word in config["keywords"] if keyword_matches(text,word)),None)
     severity=item.get("severity") or "未知"
     cve=str(item.get("cve") or "").strip().upper()
     has_cve=bool(re.fullmatch(r"CVE-\d{4}-\d{4,}",cve))
