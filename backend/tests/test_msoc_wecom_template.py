@@ -26,7 +26,7 @@ def test_mde_fields_aliases_and_source_times():
     assert "原始：" not in body and "北京时间" not in body
     assert "**涉及设备**：host1 host2" in body and "**涉及账户**：Test User" in body
     assert "affected_device" not in body and "user_name" not in body
-    assert "**告警等级**：🟡 中危" in body
+    assert '**告警等级**：<font color="warning">中危</font>' in body
     assert "https://security.microsoft.com/incidents/1234?x=y" in body
     assert "custom field**：value: with colon" in body
     assert "平台接收时间" not in body
@@ -54,7 +54,7 @@ def test_legacy_and_json_payloads():
 
 def test_multiline_and_escaped_fields():
     body = render_delivery(item({"logdata": "title: example\\nseverity: High\\nsource: example"}))
-    assert "告警等级**：🟠 <font color=\"warning\">高危</font>" in body
+    assert "告警等级**：<font color=\"warning\">高危</font>" in body
     body = render_delivery(item({"logdata": "description: first\n  continued\nurl: https://example.org/a:b"}))
     assert "first\n  continued" in body and "https://example.org/a:b" in body
     assert r"C:\new\file" in render_delivery(item({"logdata": r"path: C:\new\file"}))
@@ -92,16 +92,17 @@ def test_repeated_json_keys_and_outer_fields_are_kept():
     assert "**outer_empty**：" in body
 
 
-def test_severity_matches_cve_colors():
+def test_severity_uses_native_font_color_without_emoji():
     for original, expected in [
-        ("Critical", '🔴 <font color="warning">严重</font>'),
-        ("HIGH", '🟠 <font color="warning">高危</font>'),
-        ("Medium", "🟡 中危"), ("Low", "🟢 低危"),
-        ("Unknown", "⚪ 未知"), ("Informational", "Informational"),
+        ("Critical", '<font color="warning">严重</font>'),
+        ("HIGH", '<font color="warning">高危</font>'),
+        ("Medium", '<font color="warning">中危</font>'), ("Low", '<font color="info">低危</font>'),
+        ("Unknown", '<font color="comment">未知</font>'), ("Informational", "Informational"),
     ]:
         body = render_delivery(item({"logdata": "severity: " + original}))
         assert "**告警等级**：" + expected in body
         assert "(severity)" not in body and "（severity）" not in body
+        assert not any(emoji in body for emoji in ("🔴", "🟠", "🟡", "🟢", "⚪"))
 
 
 def test_fractional_seconds_and_timezone_are_preserved():

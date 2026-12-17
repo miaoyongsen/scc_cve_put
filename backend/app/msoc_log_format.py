@@ -29,7 +29,7 @@ def _key(value):
 
 LABELS = {_key(alias): label for label, aliases in ALIASES.items() for alias in aliases}
 TIME_LABELS = {"创建时间", "更新时间", "告警时间"}
-# Match the existing SCC_CVE WeCom severity colors.
+# Use WeCom Markdown font colors directly, without emoji glyphs.
 SEVERITY_LABELS = {
     "critical": "严重", "严重": "严重",
     "high": "高危", "高危": "高危", "高": "高危",
@@ -37,7 +37,7 @@ SEVERITY_LABELS = {
     "low": "低危", "低危": "低危", "低": "低危",
     "unknown": "未知", "未知": "未知",
 }
-SEVERITY_BADGES = {"严重": "🔴", "高危": "🟠", "中危": "🟡", "低危": "🟢", "未知": "⚪"}
+SEVERITY_COLORS = {"严重": "warning", "高危": "warning", "中危": "warning", "低危": "info", "未知": "comment"}
 FIELD = re.compile(r"^\s*([A-Za-z\u3400-\u9fff][\w .()/\\-]{0,79})\s*[:：]\s*(.*)$")
 
 
@@ -71,10 +71,7 @@ def _severity(value):
     label = SEVERITY_LABELS.get(value.strip().casefold())
     if label is None:
         return _display(value)
-    badge = SEVERITY_BADGES[label]
-    if label in ("严重", "高危"):
-        return badge + ' <font color="warning">' + label + '</font>'
-    return badge + " " + label
+    return '<font color="' + SEVERITY_COLORS[label] + '">' + label + '</font>'
 
 
 def _extract(raw):
