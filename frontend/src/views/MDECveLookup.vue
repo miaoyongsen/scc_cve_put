@@ -9,7 +9,7 @@
       <n-input v-model:value="cve" placeholder="输入 CVE，例如 CVE-2026-142748" style="width:min(430px,68vw)" @keyup.enter="lookup"/>
       <n-button type="primary" :loading="loading" :disabled="!cve.trim()" @click="lookup">查询</n-button>
     </n-space>
-    <n-text depth="3" style="display:block;margin-top:12px">只获取前 10 台受影响设备，另行统计全部受影响设备总数。不会扫描设备或修改 MDE 数据。</n-text>
+    <n-text depth="3" style="display:block;margin-top:12px">按当前 MDE 活跃设备统计受影响总数，只返回前 10 台明细；标签、IP、登录人员及北京时间最后上线时间一起展示。不会修改 MDE 数据。</n-text>
   </n-card>
   <n-card title="查询结果" style="margin-top:16px">
     <n-spin :show="loading">
@@ -22,7 +22,7 @@
           <n-statistic label="当前展示" :value="result.rows.length"/>
         </n-space>
         <n-alert type="info" style="margin-bottom:14px">{{result.notice}}</n-alert>
-        <n-data-table v-if="result.rows.length" :columns="columns" :data="result.rows" :pagination="false" :scroll-x="1500" :max-height="520" striped size="small" :row-key="r=>r.DeviceId"/>
+        <n-data-table v-if="result.rows.length" :columns="columns" :data="result.rows" :pagination="false" :scroll-x="2680" :max-height="520" striped size="small" :row-key="r=>r.DeviceId"/>
         <n-empty v-else description="MDE 当前没有返回该 CVE 的受影响设备记录"/>
         <n-text v-if="result.total>10" depth="3" style="display:block;margin-top:12px">仅展示按设备名称排序的前 10 台；共 {{result.total}} 台。</n-text>
       </template>
@@ -42,21 +42,37 @@ api.interceptors.request.use(config=>{
   config.headers.Authorization='Bearer '+(localStorage.getItem('token')||'')
   return config
 })
-const field=v=>v==null||v===''?'—':String(v)
+const field=v=>{
+  if(v==null||v==='')return '—'
+  if(Array.isArray(v))return v.length?v.join('、'):'—'
+  if(typeof v==='object')return JSON.stringify(v)
+  return String(v)
+}
+const plain=(title,key,width=150)=>({
+  title,key,minWidth:width,ellipsis:{tooltip:true},render:r=>field(r[key])
+})
 const columns=[
-  {title:'设备名称',key:'DeviceName',minWidth:175,ellipsis:{tooltip:true},render:r=>field(r.DeviceName)},
-  {title:'Device ID',key:'DeviceId',minWidth:190,ellipsis:{tooltip:true},render:r=>field(r.DeviceId)},
-  {title:'Region',key:'Region',minWidth:120,ellipsis:{tooltip:true},render:r=>field(r.Region)},
-  {title:'系统',key:'OSPlatform',width:135,render:r=>field(r.OSPlatform)},
-  {title:'软件厂商',key:'SoftwareVendor',width:150,ellipsis:{tooltip:true},render:r=>field(r.SoftwareVendor)},
-  {title:'受影响软件',key:'SoftwareName',minWidth:170,ellipsis:{tooltip:true},render:r=>field(r.SoftwareName)},
-  {title:'软件版本',key:'SoftwareVersion',width:145,ellipsis:{tooltip:true},render:r=>field(r.SoftwareVersion)},
+  plain('设备名称','DeviceName',170),
+  plain('设备 ID','DeviceId',190),
+  plain('Region / 设备组','MachineGroup',145),
+  plain('手动标签','DeviceManualTags',160),
+  plain('动态标签','DeviceDynamicTags',160),
+  plain('内网 IP','IPAddresses',140),
+  plain('公网 IP','PublicIP',140),
+  plain('登录名','LoginName',165),
+  plain('真实姓名','AccountDisplayName',145),
+  plain('部门','Department',160),
+  {title:'设备状态',key:'SensorHealthState',width:115,render:r=>h(NTag,{type:r.SensorHealthState==='Active'?'success':'default',size:'small'},()=>field(r.SensorHealthState))},
+  plain('最后上线（北京时间）','LastSeen',190),
+  plain('操作系统','OSPlatform',145),
+  plain('CVE','CveId',175),
+  plain('受影响软件','SoftwareName',220),
+  plain('软件版本','SoftwareVersion',190),
   {title:'漏洞等级',key:'VulnerabilitySeverityLevel',width:115,render:r=>{
     const value=field(r.VulnerabilitySeverityLevel)
     const type=/critical/i.test(value)?'error':/high/i.test(value)?'warning':'default'
     return h(NTag,{type,size:'small'},()=>value)
-  }},
-  {title:'建议安全更新',key:'RecommendedSecurityUpdate',minWidth:220,ellipsis:{tooltip:true},render:r=>field(r.RecommendedSecurityUpdate)}
+  }}
 ]
 async function lookup(){
   if(loading.value)return
