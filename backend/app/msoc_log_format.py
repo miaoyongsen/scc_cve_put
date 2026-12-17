@@ -35,10 +35,23 @@ TIME_LABELS = {"创建时间", "更新时间", "告警时间"}
 FIELD = re.compile(r"^\s*([A-Za-z\u3400-\u9fff][\w .()/\\-]{0,79})\s*[:：]\s*(.*)$")
 
 
+class _ObjectPairs(list):
+    """Preserve repeated JSON keys rather than silently accepting the last value."""
+
+
+def _json_text(value):
+    if isinstance(value, _ObjectPairs):
+        return "{" + ",".join(json.dumps(k, ensure_ascii=False) + ":" + _json_text(v)
+                              for k, v in value) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(_json_text(v) for v in value) + "]"
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
 def _text(value):
     if isinstance(value, str):
         return value
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return _json_text(value)
 
 
 def _time(value):
@@ -51,7 +64,7 @@ def _time(value):
         parsed = datetime.fromisoformat(candidate)
         if parsed.tzinfo is None:
             return value + "（原始时间，时区未提供）", False
-        return parsed.astimezone(SHANGHAI).strftime("%Y-%m-%d %H:%M:%S") + "（北京时间）", True
+        return parsed.astimezone(SHANGHAI).strftime("%Y-%m-%d %H:%M:%S") + "（北京时间；原始：" + value + "）", True
     except (ValueError, OverflowError):
         return value + "（原始时间，无法识别）", False
 
@@ -62,24 +75,40 @@ def _display(value):
 
 
 def _extract(raw):
-    """Read dictionaries, line-based fields, or free text. Keep unknown fields."""
+    """Read JSON or line-oriented logs without discarding any upstream keys."""
     try:
-        parsed = json.loads(raw)
+        parsed = json.loads(raw, object_pairs_hook=_ObjectPairs)
     except (ValueError, TypeError, RecursionError):
         parsed = raw
-    if isinstance(parsed, dict) and "logdata" in parsed:
-        parsed = parsed["logdata"]
-        if isinstance(parsed, str):
-            try:
-                nested = json.loads(parsed)
-                if isinstance(nested, dict):
-                    parsed = nested
-            except (ValueError, RecursionError):
-                pass
-    if isinstance(parsed, dict):
-        return list(parsed.items()), ""
-    body = _text(parsed) if not isinstance(parsed, str) else parsed
-    # Handle real newlines as well as payloads containing literal escaped line endings.
+    if isinstance(parsed, _ObjectPairs):
+        if not any(key == "logdata" for key, _ in parsed):
+            return list(parsed), ""
+        fields, remainder = [], []
+        for key, value in parsed:
+            if key != "logdata":
+                fields.append((key, value))
+                continue
+            inner, extra = _extract_logdata(value)
+            fields.extend(inner)
+            if not inner and not extra:
+                fields.append((key, value))
+            if extra:
+                remainder.append(extra)
+        return fields, "\n".join(remainder)
+    return _extract_logdata(parsed)
+
+
+def _extract_logdata(value):
+    if isinstance(value, str):
+        try:
+            nested = json.loads(value, object_pairs_hook=_ObjectPairs)
+            if isinstance(nested, _ObjectPairs):
+                return list(nested), ""
+        except (ValueError, RecursionError):
+            pass
+    if isinstance(value, _ObjectPairs):
+        return list(value), ""
+    body = _text(value)
     body = body.replace("\r\n", "\n").replace("\r", "\n")
     if "\n" not in body and re.search(r"\\n\s*[A-Za-z\u3400-\u9fff][\w .()/\-]{0,79}[:：]", body):
         body = body.replace(r"\r\n", "\n").replace(r"\n", "\n")
@@ -101,31 +130,39 @@ def render_delivery(row):
         pairs, remainder = _extract(raw)
         values = {}
         for key, value in pairs:
-            label = LABELS.get(_key(key), str(key).strip())
-            text = _text(value).strip()
-            if not text or value is None:
-                continue
+            key = str(key)
+            label = LABELS.get(_key(key), key)
+            # Empty fields remain empty; explicit JSON null remains null.
+            original = _text(value).strip()
+            text = original
             if label in TIME_LABELS:
-                text, _ = _time(text)
-            bucket = values.setdefault(label, [])
-            if text not in bucket:
-                bucket.append(text)
+                if value is None or not text:
+                    text = ""
+                else:
+                    text, _ = _time(text)
+            # Same value can be shown once, but retain each original field name.
+            # Conflicting values remain separate, so their source is visible.
+            bucket = values.setdefault(label, {})
+            sources = bucket.setdefault((original, text), [])
+            if key not in sources:
+                sources.append(key)
         lines = ["## MSOC 安全告警通知"]
-        titles = values.pop("标题", [])
-        if titles:
-            lines.extend(_display(title) for title in titles)
         if "告警等级" not in values:
-            values["告警等级"] = ["未知"]
-        received = str(row.get("received_at") or "").strip()
-        if not any(label in values for label in TIME_LABELS):
-            values["平台接收时间"] = [_time(received)[0] if received else "未知"]
-        ticket = values.get("工单编号", [""])[0]
+            values["告警等级"] = {("未知", "未知"): []}
+        tickets = values.get("工单编号", {})
+        ticket = next((original for original, _ in tickets if original), "")
         if "工单链接" not in values and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", ticket):
-            values["工单链接"] = [ISM_BASE_URL + quote("/#ticket/" + ticket, safe="")]
-        order = list(ALIASES) + ["平台接收时间"]
+            link = ISM_BASE_URL + quote("/#ticket/" + ticket, safe="")
+            values["工单链接"] = {(link, link): []}
+        order = list(ALIASES)
         for label in order + [label for label in values if label not in order]:
-            if label in values:
-                lines.append("**" + _display(label) + "**：" + "\n".join(_display(v) for v in values[label]))
+            if label not in values:
+                continue
+            for (_, text), sources in values[label].items():
+                name = label
+                if sources and (len(sources) > 1 or sources[0] != label):
+                    name += "（" + " / ".join(sources) + "）"
+                lines.append("**" + _display(name) + "**：" + _display(text))
         if remainder:
             lines.extend(["**原始内容**", _display(remainder)])
         elif not pairs:
