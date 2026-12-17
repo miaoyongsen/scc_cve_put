@@ -32,6 +32,15 @@ def _key(value):
 
 LABELS = {_key(alias): label for label, aliases in ALIASES.items() for alias in aliases}
 TIME_LABELS = {"创建时间", "更新时间", "告警时间"}
+# Match the existing SCC_CVE WeCom severity colors.
+SEVERITY_LABELS = {
+    "critical": "严重", "严重": "严重",
+    "high": "高危", "高危": "高危", "高": "高危",
+    "medium": "中危", "moderate": "中危", "中危": "中危", "中": "中危",
+    "low": "低危", "低危": "低危", "低": "低危",
+    "unknown": "未知", "未知": "未知",
+}
+SEVERITY_BADGES = {"严重": "🔴", "高危": "🟠", "中危": "🟡", "低危": "🟢", "未知": "⚪"}
 FIELD = re.compile(r"^\s*([A-Za-z\u3400-\u9fff][\w .()/\\-]{0,79})\s*[:：]\s*(.*)$")
 
 
@@ -57,7 +66,10 @@ def _text(value):
 def _time(value):
     # Only convert timestamps with an explicit offset; do not invent a timezone.
     candidate = value.strip().strip('"').strip("'")
-    candidate = re.sub(r"(\.\d{6})\d+", r"\1", candidate)
+    # Python 3.9 fromisoformat only accepts 3 or 6 fractional-second digits.
+    candidate = re.sub(r"(\d{2}:\d{2}:\d{2})\.(\d+)(?=Z|z|[+-]|$)",
+                       lambda match: match.group(1) + "." + match.group(2)[:6].ljust(6, "0"),
+                       candidate)
     if candidate.endswith(("Z", "z")):
         candidate = candidate[:-1] + "+00:00"
     try:
@@ -72,6 +84,18 @@ def _time(value):
 def _display(value):
     # Prevent upstream text from embedding WeCom mentions or HTML formatting.
     return value.replace("<", "＜").replace(">", "＞")
+
+
+def _severity(value):
+    if not value or value == "null":
+        return _display(value)
+    label = SEVERITY_LABELS.get(value.strip().casefold())
+    if label is None:
+        return "⚪ " + _display(value)
+    badge = SEVERITY_BADGES[label]
+    if label in ("严重", "高危"):
+        return badge + ' <font color="warning">' + label + '</font>'
+    return badge + " " + label
 
 
 def _extract(raw):
@@ -140,8 +164,8 @@ def render_delivery(row):
                     text = ""
                 else:
                     text, _ = _time(text)
-            # Same value can be shown once, but retain each original field name.
-            # Conflicting values remain separate, so their source is visible.
+            # Same value can be shown once; conflicting values remain separate.
+            # Original source keys remain available in the stored raw log.
             bucket = values.setdefault(label, {})
             sources = bucket.setdefault((original, text), [])
             if key not in sources:
@@ -158,11 +182,9 @@ def render_delivery(row):
         for label in order + [label for label in values if label not in order]:
             if label not in values:
                 continue
-            for (_, text), sources in values[label].items():
-                name = label
-                if sources and (len(sources) > 1 or sources[0] != label):
-                    name += "（" + " / ".join(sources) + "）"
-                lines.append("**" + _display(name) + "**：" + _display(text))
+            for _, text in values[label]:
+                shown = _severity(text) if label == "告警等级" else _display(text)
+                lines.append("**" + _display(label) + "**：" + shown)
         if remainder:
             lines.extend(["**原始内容**", _display(remainder)])
         elif not pairs:
