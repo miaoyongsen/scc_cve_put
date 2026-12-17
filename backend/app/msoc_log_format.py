@@ -1,11 +1,8 @@
 """Deterministic MSOC logdata rendering; never modifies the stored source."""
 import json
 import re
-from datetime import datetime
 from urllib.parse import quote
-from zoneinfo import ZoneInfo
 
-SHANGHAI = ZoneInfo("Asia/Shanghai")
 ISM_BASE_URL = "https://msocism.ey.com.cn/NimsoftServiceDesk/servicedesk/sso/msocism.ey.com.cn?redirectUrl="
 ALIASES = {
     "标题": ("title", "alert title", "alert name", "标题", "告警标题"),
@@ -61,24 +58,6 @@ def _text(value):
     if isinstance(value, str):
         return value
     return _json_text(value)
-
-
-def _time(value):
-    # Only convert timestamps with an explicit offset; do not invent a timezone.
-    candidate = value.strip().strip('"').strip("'")
-    # Python 3.9 fromisoformat only accepts 3 or 6 fractional-second digits.
-    candidate = re.sub(r"(\d{2}:\d{2}:\d{2})\.(\d+)(?=Z|z|[+-]|$)",
-                       lambda match: match.group(1) + "." + match.group(2)[:6].ljust(6, "0"),
-                       candidate)
-    if candidate.endswith(("Z", "z")):
-        candidate = candidate[:-1] + "+00:00"
-    try:
-        parsed = datetime.fromisoformat(candidate)
-        if parsed.tzinfo is None:
-            return value, False
-        return parsed.astimezone(SHANGHAI).strftime("%Y-%m-%d %H:%M:%S"), True
-    except (ValueError, OverflowError):
-        return value, False
 
 
 def _display(value):
@@ -159,11 +138,10 @@ def render_delivery(row):
             # Keep source keys; missing/null values display as empty.
             original = _text(value).strip()
             text = "" if value is None else original
-            if label in TIME_LABELS:
-                if value is None or not text:
-                    text = ""
-                else:
-                    text, _ = _time(text)
+            # Upstream supplies its own event time. Preserve it verbatim and
+            # omit empty time fields rather than adding placeholder keys.
+            if label in TIME_LABELS and (not text or text in ('""', "''")):
+                continue
             # Same value can be shown once; conflicting values remain separate.
             # Original source keys remain available in the stored raw log.
             bucket = values.setdefault(label, {})
