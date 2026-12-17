@@ -26,6 +26,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .core import Base, engine, auth
+from .msoc_log_format import render_delivery, split_markdown
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/msoc", dependencies=[Depends(auth)])
@@ -33,17 +34,8 @@ DEFAULT_DB_PATH = "/home/msocadmin/SCC_TT/data/webhook.db"
 ALLOWED_INTERVALS = (1, 3, 5, 10, 15, 30)
 MAX_MESSAGE_BYTES = 3800
 SHANGHAI = ZoneInfo("Asia/Shanghai")
-ISM_BASE_URL = "https://msocism.ey.com.cn/NimsoftServiceDesk/servicedesk/sso/msocism.ey.com.cn?redirectUrl="
-PREVIOUS_MESSAGE_TEMPLATE = "## MSOC 安全告警通知\n> **工单编号**：{ticket_identifier}\n> **告警等级**：<font color=\"warning\">{priority}</font>\n> **告警状态**：{cause}\n> **告警类型**：{escalation}\n\n{disposal}\n\n{ticket_link}"
-STRUCTURED_PREVIOUS_TEMPLATE = "## MSOC 安全告警通知\n> **工单编号**：{ticket_identifier}\n> **告警等级**：<font color=\"warning\">{priority}</font>\n> **告警状态**：{cause}\n> **告警类型**：{escalation}\n\n**告警详情**\n{alert_detail}\n\n**告警分析**\n{analysis}\n\n**处置建议**\n{recommendation}\n\n{ticket_link}"
 DEFAULT_MESSAGE_TEMPLATE = "## MSOC 安全告警通知\n> **工单编号**：{ticket_identifier}\n> **告警等级**：<font color=\"warning\">{priority}</font>\n> **告警状态**：{cause}\n> **告警类型**：{escalation}\n\n**告警详情**\n{alert_detail}\n\n**告警分析**\n{analysis}\n\n**处置建议**\n{recommendation}\n\n**Additional information:**\nISM Link: {ticket_link}"
-TEMPLATE_FIELDS = ("ticket_identifier", "priority", "cause", "escalation", "disposal", "alert_detail", "analysis", "recommendation", "ticket_url", "ticket_link", "id", "month", "received_at")
-SAMPLE_ALERT = {
-    "escalation": "AWS_Guardduty_Guardduty Findings - 172.24.254.254",
-    "cause": "Escalated", "priority": "Medium", "ticket_url": "",
-    "ticket_identifier": "300-205029",
-    "disposal": "告警详情：\\n告警标题：An EC2 instance is communicating with a remote host on an unusual server port.\\n源地址IP：172.24.254.245\\n远程IP：39.96.62.230\\n\\n告警分析：\\nGuardDuty 检测到异常端口通信。\\n\\n建议：\\n请确认该通信是否为授权操作。"
-}
+SAMPLE_ALERT = {"logdata": "title: MSOC 推送测试\nseverity: Medium\nincident status: Test\nsource: SCC_CVE\n说明: 此消息仅用于验证 MSOC 自动解析和推送功能。"}
 
 _send_lock = threading.Lock()
 _last_send_started = 0.0
@@ -124,13 +116,7 @@ Base.metadata.create_all(engine)
 if "message_template" not in {col["name"] for col in inspect(engine).get_columns("msoc_monitor_config")}:
     with engine.begin() as conn:
         conn.execute(text("ALTER TABLE msoc_monitor_config ADD COLUMN message_template TEXT"))
-# Only replace the old built-in template. Never overwrite an administrator's customized template.
-with engine.begin() as conn:
-    conn.execute(text("UPDATE msoc_monitor_config SET message_template=:new WHERE message_template=:old"),
-                 {"new": DEFAULT_MESSAGE_TEMPLATE, "old": PREVIOUS_MESSAGE_TEMPLATE})
-    conn.execute(text("UPDATE msoc_monitor_config SET message_template=:new WHERE message_template=:old"),
-                 {"new": DEFAULT_MESSAGE_TEMPLATE, "old": STRUCTURED_PREVIOUS_TEMPLATE})
-
+# The old message_template column is retained for database compatibility only.
 
 def _now_dt():
     return datetime.now(SHANGHAI)
@@ -162,7 +148,6 @@ def _config_data(row):
         "poll_interval": row.poll_interval,
         "wecom_enabled": bool(row.wecom_enabled),
         "has_wecom_webhook": bool(row.wecom_webhook),
-        "message_template": row.message_template if row.message_template is not None else DEFAULT_MESSAGE_TEMPLATE,
         "error_enabled": bool(row.error_enabled),
         "has_error_webhook": bool(row.error_webhook),
         "last_query": row.last_query,
@@ -441,89 +426,17 @@ def _capture_records(source_db, records, include_unsent=True):
     return captured, unsent
 
 
-def _normalize_template(value):
-    # Convert templates written with a literal backslash-n to line breaks.
-    return re.sub(r"\\+n", "\n", str(value))
+def _format_delivery(row):
+    return render_delivery(row)
 
 
-def _validate_template(value):
-    if not isinstance(value, str) or not value.strip() or len(value) > 8000:
-        raise HTTPException(422, "MSOC 企业微信模板不能为空或超过 8000 字符")
-    unknown = set(re.findall(r"(?<!{){([a-zA-Z_][a-zA-Z0-9_]*)}(?!})", value)) - set(TEMPLATE_FIELDS)
-    if unknown:
-        raise HTTPException(422, "模板存在不支持的变量：" + ", ".join(sorted(unknown)))
-    return _normalize_template(value)
-
-
-def _parse_disposal(disposal):
-    """Split recognizable vendor-freeform sections without fabricating facts."""
-    value=_normalize_template(disposal).replace("\r\n","\n").replace("\r","\n")
-    segments={"alert_detail":[],"analysis":[],"recommendation":[]}
-    section="alert_detail"
-    for line in value.split("\n"):
-        stripped=line.strip()
-        marker=re.match(r"^(告警详情|告警分析|处置建议|建议)\s*[：:]\s*(.*)$",stripped)
-        if marker:
-            section={"告警详情":"alert_detail","告警分析":"analysis",
-                     "处置建议":"recommendation","建议":"recommendation"}[marker.group(1)]
-            if marker.group(2).strip():
-                segments[section].append(marker.group(2).strip())
-        else:
-            segments[section].append(line)
-    return {key:"\n".join(lines).strip() or "未提供" for key,lines in segments.items()}
-
-
-def _cut_bytes(value, size):
-    encoded = value.encode("utf-8")
-    if len(encoded) <= size:
-        return value
-    suffix = "\n……（内容过长，请在 SCC 的 MSOC 日志查看完整内容）"
-    head = encoded[:max(0, size - len(suffix.encode("utf-8")))].decode("utf-8", "ignore")
-    return head + suffix
-
-
-def _format_delivery(row, template=DEFAULT_MESSAGE_TEMPLATE):
-    try:
-        parsed = json.loads(row["content"])
-        values = parsed if isinstance(parsed, dict) else {}
-    except (ValueError, TypeError):
-        values = {}
-    ticket = str(values.get("ticket_identifier") or "").strip()
-    # Build the fixed corporate ISM deep link from a validated ticket identifier.
-    # The URL is not taken from untrusted upstream log data.
-    link = ""
-    if re.fullmatch(r"[A-Za-z0-9_-]{1,80}", ticket):
-        link = ISM_BASE_URL + quote("/#ticket/" + ticket, safe="")
-    fields = {key: str(values.get(key) or "") for key in TEMPLATE_FIELDS}
-    # The new SCC_TT protocol sends one nonempty logdata string. Use it
-    # as the complete message body; legacy six-field records still work.
-    logdata = values.get("logdata")
-    if isinstance(logdata, str) and logdata.strip():
-        fields["disposal"] = logdata
-    elif not fields["disposal"]:
-        fields["disposal"] = str(row["content"])
-    fields.update({
-        "id": str(row["source_id"]),
-        "month": str(row["source_month"]),
-        "received_at": str(row["received_at"] or "未知"),
-        "ticket_link": link,
-    })
-    fields.update(_parse_disposal(fields["disposal"]))
-    # The original JSON is still stored intact in msoc_delivery_records.
-    # Replacement does not recursively interpret braces from source data.
-    result = _normalize_template(template)
-    result = re.sub(r"(?<!{){([a-zA-Z_][a-zA-Z0-9_]*)}(?!})",
-                    lambda match: fields.get(match.group(1), match.group(0)), result)
-    return _cut_bytes(result, 3000)
-
-
-def _send_deliveries(deliveries, webhook, template=DEFAULT_MESSAGE_TEMPLATE):
+def _send_deliveries(deliveries, webhook):
     """Send only unsent records from this poll's current time window."""
     if not deliveries:
         return 0
     groups, current, current_bytes = [], [], 0
     for row in deliveries:
-        item = _format_delivery(row, template)
+        item = _format_delivery(row)
         item_bytes = len(item.encode("utf-8"))
         if current and (len(current) >= 4 or current_bytes + item_bytes > MAX_MESSAGE_BYTES - 200):
             groups.append(current)
@@ -546,7 +459,8 @@ def _send_deliveries(deliveries, webhook, template=DEFAULT_MESSAGE_TEMPLATE):
         body = "## MSOC 新增日志（" + str(len(group)) + " 条）\n\n"
         body += "\n\n".join(item[1] for item in group)
         try:
-            _send_markdown(webhook, body)
+            for part in split_markdown(body, MAX_MESSAGE_BYTES):
+                _send_markdown(webhook, part)
         except Exception as exc:
             error_text = str(exc)[:2000]
             with Session(engine) as db:
@@ -593,7 +507,7 @@ def _poll_once_impl():
     if config.wecom_enabled:
         if not config.wecom_webhook:
             raise RuntimeError("正常推送已启用，但尚未配置企业微信 Webhook")
-        pushed = _send_deliveries(unsent, config.wecom_webhook, getattr(config, "message_template", None) or DEFAULT_MESSAGE_TEMPLATE)
+        pushed = _send_deliveries(unsent, config.wecom_webhook)
 
     counts = _delivery_counts(source_db)
     return {
@@ -680,7 +594,6 @@ def wake_monitor():
 
 
 class MSOCConfigInput(BaseModel):
-    message_template: str = Field(default=DEFAULT_MESSAGE_TEMPLATE, max_length=8000)
     enabled: bool = False
     db_path: str = Field(default=DEFAULT_DB_PATH, min_length=1, max_length=1000)
     poll_interval: int = 3
@@ -709,7 +622,6 @@ def put_config(body: MSOCConfigInput):
         raise HTTPException(422, "查询间隔仅支持 1、3、5、10、15、30 分钟")
     _validate_webhook(body.wecom_webhook, "正常推送：")
     _validate_webhook(body.error_webhook, "异常告警：")
-    template = _validate_template(body.message_template)
     with Session(engine) as db:
         row = db.get(MSOCConfig, 1)
         if row is None:
@@ -720,7 +632,6 @@ def put_config(body: MSOCConfigInput):
         row.poll_interval = body.poll_interval
         row.wecom_enabled = body.wecom_enabled
         row.error_enabled = body.error_enabled
-        row.message_template = template
         if body.wecom_webhook:
             row.wecom_webhook = body.wecom_webhook
         if body.error_webhook:
@@ -759,7 +670,7 @@ def test_normal_push():
             _format_delivery({
                 "source_id": 123, "source_month": _now_dt().strftime("%Y%m"),
                 "received_at": _now(), "content": json.dumps(SAMPLE_ALERT, ensure_ascii=False),
-            }, getattr(config, "message_template", None) or DEFAULT_MESSAGE_TEMPLATE),
+            }),
         )
     except Exception as exc:
         raise HTTPException(502, str(exc)[:500])
@@ -983,10 +894,10 @@ def manually_push_log(month: str, record_id: int):
             db.add(audit)
             db.commit()
             audit_id = audit.id
-        template = config.message_template if config.message_template is not None else DEFAULT_MESSAGE_TEMPLATE
-        content = _format_delivery(entry, template)
         try:
-            _send_markdown(config.wecom_webhook, content)
+            content = _format_delivery(entry)
+            for part in split_markdown(content, MAX_MESSAGE_BYTES):
+                _send_markdown(config.wecom_webhook, part)
         except Exception as exc:
             with Session(engine) as db:
                 audit = db.get(MSOCManualPush, audit_id)
