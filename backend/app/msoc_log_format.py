@@ -75,10 +75,10 @@ def _time(value):
     try:
         parsed = datetime.fromisoformat(candidate)
         if parsed.tzinfo is None:
-            return value + "（原始时间，时区未提供）", False
-        return parsed.astimezone(SHANGHAI).strftime("%Y-%m-%d %H:%M:%S") + "（北京时间；原始：" + value + "）", True
+            return value, False
+        return parsed.astimezone(SHANGHAI).strftime("%Y-%m-%d %H:%M:%S"), True
     except (ValueError, OverflowError):
-        return value + "（原始时间，无法识别）", False
+        return value, False
 
 
 def _display(value):
@@ -91,7 +91,7 @@ def _severity(value):
         return _display(value)
     label = SEVERITY_LABELS.get(value.strip().casefold())
     if label is None:
-        return "⚪ " + _display(value)
+        return _display(value)
     badge = SEVERITY_BADGES[label]
     if label in ("严重", "高危"):
         return badge + ' <font color="warning">' + label + '</font>'
@@ -156,9 +156,9 @@ def render_delivery(row):
         for key, value in pairs:
             key = str(key)
             label = LABELS.get(_key(key), key)
-            # Empty fields remain empty; explicit JSON null remains null.
+            # Keep source keys; missing/null values display as empty.
             original = _text(value).strip()
-            text = original
+            text = "" if value is None else original
             if label in TIME_LABELS:
                 if value is None or not text:
                     text = ""
@@ -171,8 +171,6 @@ def render_delivery(row):
             if key not in sources:
                 sources.append(key)
         lines = ["## MSOC 安全告警通知"]
-        if "告警等级" not in values:
-            values["告警等级"] = {("未知", "未知"): []}
         tickets = values.get("工单编号", {})
         ticket = next((original for original, _ in tickets if original), "")
         if "工单链接" not in values and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", ticket):

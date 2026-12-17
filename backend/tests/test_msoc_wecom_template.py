@@ -21,8 +21,9 @@ def test_mde_fields_aliases_and_timezones():
     ])}))
     assert "Certificate services enumeration" in body
     assert body.count("Test User") == 1 and body.count("host1 host2") == 1
-    assert "16:00:59（北京时间；原始：" in body and "15:49:58（北京时间；原始：" in body
-    assert "241547622+08:00" in body
+    assert "**创建时间**：2026-12-17 16:00:59" in body
+    assert "**更新时间**：2026-12-17 15:49:58" in body
+    assert "241547622+08:00" not in body and "原始：" not in body and "北京时间" not in body
     assert "**涉及设备**：host1 host2" in body and "**涉及账户**：Test User" in body
     assert "affected_device" not in body and "user_name" not in body
     assert "**告警等级**：🟡 中危" in body
@@ -33,13 +34,13 @@ def test_mde_fields_aliases_and_timezones():
 
 def test_missing_fields_unknown_and_unstructured():
     body = render_delivery(item({"logdata": "first line\nsecond line"}))
-    assert "MSOC 安全告警通知" in body and "未知" in body
+    assert "MSOC 安全告警通知" in body and "未知" not in body
     assert "平台接收时间" not in body and "16:02:00" not in body
     assert "first line\nsecond line" in body
     body = render_delivery(item({"logdata": "new field: X\nnew field: Y\naccount: A\nuser_name: B"}))
     assert "new field**：X" in body and "new field**：Y" in body
     assert "涉及账户**：A" in body and "涉及账户**：B" in body
-    assert "时区未提供" in render_delivery(item({"logdata": "time: 2026-12-17 12:00:00"}))
+    assert "**告警时间**：2026-12-17 12:00:00" in render_delivery(item({"logdata": "time: 2026-12-17 12:00:00"}))
 
 
 def test_legacy_and_json_payloads():
@@ -78,7 +79,7 @@ def test_empty_fields_and_missing_times_are_not_filled():
                                              "extra": None, "empty": ""}}))
     assert "**告警时间**：\n" in body
     assert "**flag**：false" in body and "**count**：0" in body
-    assert "**extra**：null" in body and "**empty**：" in body
+    assert "**extra**：\n" in body and "**empty**：" in body
 
 
 def test_repeated_json_keys_and_outer_fields_are_kept():
@@ -96,7 +97,7 @@ def test_severity_matches_cve_colors():
         ("Critical", '🔴 <font color="warning">严重</font>'),
         ("HIGH", '🟠 <font color="warning">高危</font>'),
         ("Medium", "🟡 中危"), ("Low", "🟢 低危"),
-        ("Unknown", "⚪ 未知"), ("Informational", "⚪ Informational"),
+        ("Unknown", "⚪ 未知"), ("Informational", "Informational"),
     ]:
         body = render_delivery(item({"logdata": "severity: " + original}))
         assert "**告警等级**：" + expected in body
@@ -107,4 +108,15 @@ def test_fractional_seconds_are_python39_compatible():
     for fraction in ["1", "12", "123", "1234", "12345", "123456", "123456789"]:
         original = "2026-12-17T07:49:58." + fraction + "Z"
         body = render_delivery(item({"logdata": "last update time: " + original}))
-        assert "15:49:58（北京时间；原始：" + original in body
+        assert "**更新时间**：2026-12-17 15:49:58" in body
+        assert original not in body and "北京时间" not in body
+
+
+def test_time_fallback_no_annotations_and_no_invented_fields():
+    body = render_delivery(item({"logdata": "created time: not-a-timestamp\nlast update time: 2026-12-17 12:00:00\nalert time:\nextra: raw"}))
+    assert "**创建时间**：not-a-timestamp\n\n" in body
+    assert "**更新时间**：2026-12-17 12:00:00\n\n" in body
+    assert "**告警时间**：\n\n" in body
+    assert all(note not in body for note in ("原始时间", "无法识别", "时区未提供", "平台接收时间", "告警等级"))
+    body = render_delivery(item({"logdata": {"title": "test", "severity": None, "time": None}}))
+    assert "**告警等级**：\n\n" in body and body.endswith("**告警时间**：")
