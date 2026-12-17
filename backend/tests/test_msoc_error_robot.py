@@ -13,23 +13,23 @@ def setup_robot(monkeypatch, enabled=True):
                              error_enabled=enabled)
     calls = []
     monkeypatch.setattr(msoc, "_config", lambda: config)
-    monkeypatch.setattr(msoc, "_error_notified_at", {})
     monkeypatch.setattr(msoc, "_send_markdown", lambda hook, body: calls.append((hook, body)))
     return config, calls
 
 
-def test_error_robot_uses_independent_webhook_and_deduplicates(monkeypatch):
+def test_error_robot_uses_independent_webhook_and_reports_every_failure(monkeypatch):
     _, calls = setup_robot(monkeypatch)
     msoc._notify_error("failed: " + NORMAL)
     msoc._notify_error("another issue")
     msoc._notify_error("failed: " + NORMAL)
-    assert len(calls) == 2
+    assert len(calls) == 3
+    assert calls[0][1].split('**异常**：')[1] == calls[2][1].split('**异常**：')[1]
     assert all(hook == ERROR for hook, _ in calls)
     assert "normal-secret" not in calls[0][1]
     assert "已隐藏" in calls[0][1]
 
 
-def test_disabled_robot_and_failed_notification_do_not_consume_cooldown(monkeypatch):
+def test_disabled_robot_and_failed_notification_do_not_block_future_alerts(monkeypatch):
     config, calls = setup_robot(monkeypatch, enabled=False)
     msoc._notify_error("failure")
     assert not calls
@@ -40,7 +40,7 @@ def test_disabled_robot_and_failed_notification_do_not_consume_cooldown(monkeypa
 
     monkeypatch.setattr(msoc, "_send_markdown", fail)
     msoc._notify_error("failure")
-    assert not msoc._error_notified_at
+    assert not calls
     monkeypatch.setattr(msoc, "_send_markdown", lambda hook, body: calls.append((hook, body)))
     msoc._notify_error("failure")
     assert len(calls) == 1 and calls[0][0] == ERROR

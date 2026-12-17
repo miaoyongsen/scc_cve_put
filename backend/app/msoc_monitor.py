@@ -51,7 +51,6 @@ _state = {
     "last_error": None,
 }
 _error_notify_lock = threading.Lock()
-_error_notified_at = {}
 
 
 class MSOCConfig(Base):
@@ -225,17 +224,10 @@ def _safe_error(message):
 
 
 def _notify_error(message):
-    """Send independent robot alerts, at most once per error per 15 minutes."""
+    """Send an independent robot alert for every failure, even identical ones."""
     signature = _safe_error(message)[:2500]
-    # Keep concurrent background/manual requests from sending the same alert twice.
-    # Do not suppress subsequent attempts if the error robot itself failed.
+    # Serialize notification sends, but never suppress a later failure.
     with _error_notify_lock:
-        now = time.monotonic()
-        for key, notified_at in list(_error_notified_at.items()):
-            if now - notified_at >= 900:
-                del _error_notified_at[key]
-        if signature in _error_notified_at:
-            return
         try:
             row = _config()
             if row.error_enabled and row.error_webhook:
@@ -246,7 +238,6 @@ def _notify_error(message):
                 )
                 for part in split_markdown(content, MAX_MESSAGE_BYTES):
                     _send_markdown(row.error_webhook, part)
-                _error_notified_at[signature] = time.monotonic()
         except Exception as exc:
             # Alert delivery failure must not recursively generate another alert.
             log.error("MSOC error notification failed: %s", _safe_error(exc))

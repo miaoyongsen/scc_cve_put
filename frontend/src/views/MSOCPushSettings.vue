@@ -65,7 +65,7 @@
 
     <n-card title="异常告警机器人" style="margin-top:16px">
       <n-alert type="warning" style="margin-bottom:12px">
-        数据库不可访问、查询失败、正常推送失败时，使用此独立机器人发送异常告警。同一异常 15 分钟内最多告警一次，避免故障时刷屏。
+        数据库不可访问、查询失败、正常推送失败时，使用此独立机器人发送异常告警。每次发生异常均发送告警，不按时间或异常内容去重；异常告警机器人自身发送失败不会循环告警。
       </n-alert>
       <n-form-item label="启用异常告警"><n-switch v-model:value="form.error_enabled"/></n-form-item>
       <n-form-item label="异常告警 Webhook">
