@@ -214,46 +214,98 @@ class CVELookupInput(BaseModel):
 def cve_lookup(body:CVELookupInput):
     """Return a precise device count and the first ten matching devices.
 
-    Region comes from the latest DeviceInfo.Site when available.\n    MDE TVM findings may contain multiple software rows for the same device.
+    Region comes from the latest DeviceInfo.MachineGroup.\n    Only devices with SensorHealthState=Active are counted and shown.\n    MDE TVM findings may contain multiple software rows for the same device.
     Group by DeviceId so the table and total both represent unique devices.
     """
     cve=body.cve.strip().upper()
     if not CVE_ID_PATTERN.fullmatch(cve):
         raise HTTPException(422,"请输入合法 CVE 编号，例如 CVE-2026-142748")
 
-    base=(
-        'DeviceTvmSoftwareVulnerabilities\n'
-        '| where CveId =~ "'+cve+'"\n'
-        '| where isnotempty(DeviceId)\n'
-    )
-    # Exact distinct-device total (not dcount approximation), independent
-    # of the ten displayed devices.
-    count_query=base+'| summarize by DeviceId\n| count'
-    detail_query=(base+
-        '| summarize DeviceName=take_any(DeviceName), '
-        'OSPlatform=take_any(OSPlatform), '
-        'SoftwareVendor=take_any(SoftwareVendor), '
-        'SoftwareName=take_any(SoftwareName), '
-        'SoftwareVersion=take_any(SoftwareVersion), '
-        'VulnerabilitySeverityLevel=take_any(VulnerabilitySeverityLevel), '
-        'RecommendedSecurityUpdate=take_any(RecommendedSecurityUpdate) by DeviceId\n'
-        '| order by DeviceName asc\n'
-        '| take 10\n'
-        '| join kind=leftouter (\n'
-        '    DeviceInfo\n'
-        '    | extend IngestionTime=ingestion_time()\n'
-        '    | summarize arg_max(IngestionTime, MachineGroup) by DeviceId\n'
-        '    | project DeviceId, Region=tostring(MachineGroup)\n'
-        ') on DeviceId\n'
-        '| project DeviceName, DeviceId, Region, OSPlatform, SoftwareVendor, '
-        'SoftwareName, SoftwareVersion, VulnerabilitySeverityLevel, RecommendedSecurityUpdate'
-    )
+    # Count and preview must use the same ACTIVE-device filter.
+    # Preserve a single row per DeviceId, even when multiple software versions
+    # are vulnerable. Keep enrichment joins in the detail query only.
+    query_prefix = """let TargetCVE = "TARGET_CVE";
+let LatestDeviceInfo =
+    DeviceInfo
+    | summarize arg_max(Timestamp, *) by DeviceId
+    | where SensorHealthState =~ "Active";
+let VulnerableDevices =
+    DeviceTvmSoftwareVulnerabilities
+    | where CveId =~ TargetCVE
+    | summarize
+        DeviceName = take_any(DeviceName),
+        OSPlatform = take_any(OSPlatform),
+        SoftwareName = make_set(SoftwareName),
+        SoftwareVersion = make_set(SoftwareVersion),
+        VulnerabilitySeverityLevel = take_any(VulnerabilitySeverityLevel)
+        by DeviceId, CveId;
+""".replace("TARGET_CVE", cve)
+    count_query = query_prefix + """VulnerableDevices
+| join kind=inner (LatestDeviceInfo | project DeviceId) on DeviceId
+| summarize TotalDevices = count()"""
+    detail_query = query_prefix + """let UserInfo =
+    LatestDeviceInfo
+    | mv-expand User = parse_json(LoggedOnUsers)
+    | extend LoginName = tostring(User.UserName),
+             UserSid = tostring(User.Sid)
+    | join kind=leftouter (
+        IdentityInfo
+        | where isnotempty(OnPremSid)
+        | summarize arg_max(Timestamp, *) by OnPremSid
+        | project UserSid = OnPremSid,
+                  AccountDisplayName,
+                  Department
+    ) on UserSid
+    | summarize
+        LoginName = make_set_if(LoginName, isnotempty(LoginName)),
+        AccountDisplayName = make_set_if(AccountDisplayName, isnotempty(AccountDisplayName)),
+        Department = make_set_if(Department, isnotempty(Department))
+        by DeviceId;
+VulnerableDevices
+| join kind=inner (
+    LatestDeviceInfo
+    | project DeviceId,
+              MachineGroup,
+              DeviceManualTags,
+              DeviceDynamicTags,
+              PublicIP,
+              SensorHealthState,
+              LastSeen = format_datetime(Timestamp + 8h, 'yyyy-MM-dd HH:mm:ss')
+) on DeviceId
+| join kind=leftouter (
+    DeviceNetworkInfo
+    | summarize arg_max(Timestamp, *) by DeviceId, NetworkAdapterName
+    | mv-expand IP = parse_json(IPAddresses)
+    | summarize IPAddresses = make_set(tostring(IP.IPAddress)) by DeviceId
+    | extend IPAddresses = tostring(IPAddresses[0])
+) on DeviceId
+| join kind=leftouter UserInfo on DeviceId
+| project DeviceName,
+          DeviceId,
+          MachineGroup,
+          DeviceManualTags,
+          DeviceDynamicTags,
+          IPAddresses,
+          PublicIP,
+          LoginName,
+          AccountDisplayName,
+          Department,
+          SensorHealthState,
+          LastSeen,
+          OSPlatform,
+          CveId,
+          SoftwareName,
+          SoftwareVersion,
+          VulnerabilitySeverityLevel
+| order by DeviceName asc
+| take 10
+"""
     total_response=_hunting_query(count_query)
     total_rows=total_response["rows"]
     if len(total_rows)!=1 or not isinstance(total_rows[0],dict):
         raise HTTPException(502,"MDE 受影响设备统计结果格式异常")
     count_value=next((v for k,v in total_rows[0].items()
-                      if str(k).lower() in ("count_","count","total")),None)
+                      if str(k).lower() in ("totaldevices","count_","count","total")),None)
     if count_value is None and len(total_rows[0])==1:
         count_value=next(iter(total_rows[0].values()))
     try:
@@ -266,5 +318,5 @@ def cve_lookup(body:CVELookupInput):
         "cve":cve,"total":total,"returned":len(details),
         "limit":10,"rows":details,
         "status":"affected" if total else "not_detected",
-        "notice":"数据来自 MDE 当前漏洞管理评估；查询为0不代表资产绝对安全。若同一设备存在多个受影响软件，此处只展示其中一个软件条目。"
+        "notice":"数据来自 MDE 当前漏洞管理评估；查询为0不代表资产绝对安全。仅统计当前 SensorHealthState 为 Active 的设备；同一设备的多条受影响软件和版本已合并。最后上线时间为北京时间。"
     }}
