@@ -31,13 +31,14 @@ LABELS = {_key(alias): label for label, aliases in ALIASES.items() for alias in 
 TIME_LABELS = {"创建时间", "更新时间", "告警时间"}
 # Use WeCom Markdown font colors directly, without emoji glyphs.
 SEVERITY_LABELS = {
-    "critical": "严重", "严重": "严重",
-    "high": "高危", "高危": "高危", "高": "高危",
-    "medium": "中危", "moderate": "中危", "中危": "中危", "中": "中危",
-    "low": "低危", "低危": "低危", "低": "低危",
+    "1": "严重", "critical": "严重", "严重": "严重",
+    "2": "高危", "high": "高危", "高危": "高危", "高": "高危",
+    "3": "中危", "medium": "中危", "moderate": "中危", "中危": "中危", "中": "中危",
+    "4": "低危", "low": "低危", "低危": "低危", "低": "低危",
+    "0": "信息级", "informational": "信息级", "信息级": "信息级",
     "unknown": "未知", "未知": "未知",
 }
-SEVERITY_COLORS = {"严重": "warning", "高危": "warning", "中危": "warning", "低危": "info", "未知": "comment"}
+SEVERITY_COLORS = {"严重": "warning", "高危": "warning", "中危": "warning", "低危": "info", "信息级": "comment", "未知": "comment"}
 FIELD = re.compile(r"^\s*([A-Za-z\u3400-\u9fff][\w .()/\\-]{0,79})\s*[:：]\s*(.*)$")
 
 
@@ -211,12 +212,115 @@ def render_manual_delivery(row):
     return "\n\n".join(lines)
 
 
+# The vendor's AI work_description has known field markers, often concatenated
+# without whitespace (e.g. "nslookup.exehashsha1:..."). Do not split on
+# generic colons: timestamps, URLs, command lines and correlated alerts use them.
+VENDOR_ANALYSIS_LABELS = {
+    "title": "告警标题",
+    "incidentid": "事件编号",
+    "incident id": "事件编号",
+    "alertid": "告警 ID",
+    "alert id": "告警 ID",
+    "time": "告警时间",
+    "device name": "涉及设备",
+    "file name": "文件名称",
+    "hashsha1": "文件 SHA1",
+    "hash sha1": "文件 SHA1",
+    "threatbook search hash": "ThreatBook 查询哈希",
+    "threatbook result": "ThreatBook 查询结果",
+    "account name": "涉及账户",
+    "process command line": "进程命令行",
+    "remediation status": "处置状态",
+    "correlated alert": "关联告警",
+}
+VENDOR_FIELD = re.compile(
+    r"(" + "|".join(re.escape(key) for key in sorted(VENDOR_ANALYSIS_LABELS, key=len, reverse=True))
+    + r")\s*[:：]\s*", re.IGNORECASE
+)
+VENDOR_SECTION = re.compile(r"(Suggestion|Analysis\s+Result)\s*[:：]\s*", re.IGNORECASE)
+
+
+def _vendor_parts(value):
+    """Recognize the fixed six-position format without changing normal logs."""
+    if not isinstance(value, str):
+        return None
+    parts = value.split(";", 5)
+    if len(parts) != 6:
+        return None
+    priority, cause, ticket, escalation, url, body = parts
+    # Priority codes may be unknown; show their original value. Requiring a
+    # plausible metadata prefix avoids misinterpreting arbitrary prose.
+    first = priority.strip().casefold()
+    if not (re.fullmatch(r"\d+", first) or first in SEVERITY_LABELS or
+            (not first and re.fullmatch(r"[A-Za-z0-9_-]+", ticket.strip()))):
+        return None
+    if any("\n" in part or "\r" in part for part in parts[:5]):
+        return None
+    return parts
+
+
+def _render_vendor_analysis(text):
+    matches = list(VENDOR_FIELD.finditer(text))
+    if not matches:
+        return [_display(text.strip())] if text.strip() else []
+    lines = []
+    prefix = text[:matches[0].start()].strip()
+    if prefix:
+        lines.append(_display(prefix))
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        value = text[match.end():end].strip()
+        label = VENDOR_ANALYSIS_LABELS[match.group(1).casefold()]
+        if value:
+            lines.append("**" + label + "**：" + _display(value))
+    return lines
+
+
+def _render_vendor_auto(parts):
+    priority, cause, ticket, escalation, url, body = parts
+    lines = ["## MSOC AI 自动升级情报通知"]
+    for label, value in (
+        ("工单编号", ticket), ("告警等级", priority), ("告警状态", cause),
+        ("升级事件", escalation), ("工单链接", url),
+    ):
+        value = value.strip()
+        if value:
+            shown = _severity(value) if label == "告警等级" else _display(value)
+            lines.append("**" + label + "**：" + shown)
+    sections = list(VENDOR_SECTION.finditer(body))
+    if not sections:
+        if body.strip():
+            lines.extend(["**告警正文**", _display(body.strip())])
+        return "\n\n".join(lines)
+    prefix = body[:sections[0].start()].strip()
+    if prefix:
+        lines.extend(["**告警正文**", _display(prefix)])
+    suggestions = []
+    for index, match in enumerate(sections):
+        end = sections[index + 1].start() if index + 1 < len(sections) else len(body)
+        value = body[match.end():end].strip()
+        if not value:
+            continue
+        if match.group(1).casefold() == "suggestion":
+            suggestions.append(value)
+        else:
+            lines.append("**告警分析**")
+            lines.extend(_render_vendor_analysis(value))
+    for suggestion in suggestions:
+        lines.extend(["**处置建议**", _display(suggestion)])
+    return "\n\n".join(lines)
+
+
 def render_routed_delivery(row, kind=None):
     """Only the two recognized schemas may be sent to the normal robot."""
     kind = classify_payload(row["content"]) if kind is None else kind
     if kind == "manual":
         return render_manual_delivery(row)
     if kind == "auto":
+        fields = dict(json.loads(row["content"], object_pairs_hook=_ObjectPairs))
+        parts = _vendor_parts(fields["logdata"])
+        if parts is not None:
+            return _render_vendor_auto(parts)
         return render_delivery(row).replace("## MSOC 安全告警通知",
                                             "## MSOC AI 自动升级情报通知", 1)
     raise ValueError("MSOC 请求体格式异常")

@@ -98,7 +98,7 @@ def test_severity_uses_native_font_color_without_emoji():
         ("Critical", '<font color="warning">严重</font>'),
         ("HIGH", '<font color="warning">高危</font>'),
         ("Medium", '<font color="warning">中危</font>'), ("Low", '<font color="info">低危</font>'),
-        ("Unknown", '<font color="comment">未知</font>'), ("Informational", "Informational"),
+        ("Unknown", '<font color="comment">未知</font>'), ("Informational", '<font color="comment">信息级</font>'),
     ]:
         body = render_delivery(item({"logdata": "severity: " + original}))
         assert "**告警等级**：" + expected in body
@@ -177,3 +177,54 @@ def test_invalid_alert_is_limited_to_100_characters():
         pass
     else:
         raise AssertionError("invalid schema was rendered for the normal robot")
+
+
+def test_vendor_priority_codes_apply_to_both_escalation_types():
+    colors = {"0": ("comment", "信息级"), "1": ("warning", "严重"),
+              "2": ("warning", "高危"), "3": ("warning", "中危"),
+              "4": ("info", "低危")}
+    for code, (color, label) in colors.items():
+        expected = '**告警等级**：<font color="' + color + '">' + label + '</font>'
+        auto = render_routed_delivery(item({"logdata": code + ";Escalated;T-99;Test;;body"}))
+        manual = render_routed_delivery(item(dict(manual_payload(), priority=code)))
+        assert expected in auto and expected in manual
+    assert "**告警等级**：9" in render_routed_delivery(item({"logdata": "9;Active;T-99;Test;;body"}))
+
+
+def test_vendor_auto_contiguous_fields_and_semicolons_in_description():
+    body = render_routed_delivery(item({"logdata":
+        "3;Escalated;300-212367;Discovery incident on multiple endpoints reported;;"
+        "Suggestion: \nPlease contact user; confirm software.Analysis Result:"
+        "title: [Network mapping for reconnaissance,Network mapping reconnaissance (DNS)]"
+        "IncidentId: [2124923]alertid: [a123,b456]time: 2026-12-14T16:41:30.2966667Z"
+        "device name: 172.30.105.47,src105011.swiretest.comfile name:cmd.exe,nslookup.exe"
+        "hashsha1:abc123,def456Threatbook search hash: [abc123,def456] Threatbook result: [unknown,clean] "
+        "account name: Madan process command line: cmd.exe /x/d/c nslookup -timeout=10 2>&1 "
+        "remediation status: None correlated alert: [alert:SPAC_ML:Network mapping]"
+    }))
+    for expected in [
+        "**工单编号**：300-212367",
+        '**告警等级**：<font color="warning">中危</font>',
+        "**告警状态**：Escalated",
+        "**升级事件**：Discovery incident on multiple endpoints reported",
+        "**告警标题**：[Network mapping for reconnaissance,Network mapping reconnaissance (DNS)]",
+        "**事件编号**：[2124923]", "**告警 ID**：[a123,b456]",
+        "**告警时间**：2026-12-14T16:41:30.2966667Z",
+        "**涉及设备**：172.30.105.47,src105011.swiretest.com",
+        "**文件名称**：cmd.exe,nslookup.exe", "**文件 SHA1**：abc123,def456",
+        "**ThreatBook 查询哈希**：[abc123,def456]", "**ThreatBook 查询结果**：[unknown,clean]",
+        "**涉及账户**：Madan", "**进程命令行**：cmd.exe /x/d/c nslookup -timeout=10 2＞&1",
+        "**处置状态**：None", "**关联告警**：[alert:SPAC_ML:Network mapping]",
+        "Please contact user; confirm software.",
+    ]:
+        assert expected in body, (expected, body)
+    assert "工单链接" not in body and "msocism" not in body
+    assert body.index("**处置建议**") > body.index("**告警分析**")
+
+
+def test_vendor_plain_description_and_link_and_legacy_fallback():
+    plain = render_routed_delivery(item({"logdata": "0;;T-9;Test;https://example.org/ticket;body;with;semicolons"}))
+    assert "**工单链接**：https://example.org/ticket" in plain
+    assert "body;with;semicolons" in plain
+    legacy = render_routed_delivery(item({"logdata": "title: example\nseverity: High\nnew field: a;b;c;d;e;f"}))
+    assert "**标题**：example" in legacy and "**new field**：a;b;c;d;e;f" in legacy
