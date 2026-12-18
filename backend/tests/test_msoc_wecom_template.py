@@ -1,6 +1,7 @@
 """MSOC dynamic rendering and UTF-8 delivery chunk coverage."""
 import json
-from app.msoc_log_format import render_delivery, split_markdown
+from app.msoc_log_format import (classify_payload, invalid_payload_message,
+                                 render_delivery, render_routed_delivery, split_markdown)
 
 
 def item(payload, received_at="2026-12-17T16:02:00+08:00"):
@@ -129,3 +130,50 @@ def test_no_time_keys_when_received_time_exists_but_event_time_is_empty():
     assert all(label not in body for label in ("创建时间", "更新时间", "告警时间", "平台接收时间"))
     assert "**other**：value" in body
     assert "**告警时间**：" not in render_delivery(item({"logdata": 'time: ""\nother: value'}))
+
+
+def manual_payload():
+    return {"disposal": "检查来源\n确认权限", "priority": "High", "cause": "Escalated",
+            "ticket_identifier": "T-99", "escalation": "手工升级事件",
+            "ticket_url": "https://example.org/tickets/T-99"}
+
+
+def test_exact_outer_keys_classify_the_two_schemas():
+    assert classify_payload(item({"logdata": "title: example"})["content"]) == "auto"
+    assert classify_payload(item({"logdata": {"other": 1}})["content"]) == "auto"
+    assert classify_payload(item(manual_payload())["content"]) == "manual"
+    for bad in ({}, {"logdata": "a", "extra": 1}, {"disposal": "a"},
+                dict(manual_payload(), extra=1), ["logdata"]):
+        assert classify_payload(item(bad)["content"]) == "invalid"
+    assert classify_payload('{"logdata":"a","logdata":"b"}') == "invalid"
+    assert classify_payload("bad text") == "invalid"
+
+
+def test_two_templates_and_no_fabricated_manual_ticket_link():
+    auto = render_routed_delivery(item({"logdata": "title: example\nseverity: Medium\nnew field: custom"}))
+    assert auto.startswith("## MSOC AI 自动升级情报通知")
+    assert "**new field**：custom" in auto
+    manual = render_routed_delivery(item(manual_payload()))
+    assert manual.startswith("## MSOC 人工升级情报通知")
+    assert "**工单编号**：T-99" in manual
+    assert '**告警等级**：<font color="warning">高危</font>' in manual
+    assert "**告警状态**：Escalated" in manual
+    assert "**升级事件**：手工升级事件" in manual
+    assert "**处置建议**：检查来源\n确认权限" in manual
+    assert "**工单链接**：https://example.org/tickets/T-99" in manual
+    assert "msocism" not in manual
+    assert render_routed_delivery(item(dict(manual_payload(), ticket_url=""))).endswith("**工单链接**：")
+
+
+def test_invalid_alert_is_limited_to_100_characters():
+    raw = '{"unexpected":"' + "中文" * 100 + '"}'
+    message = invalid_payload_message(raw)
+    assert message.split("**请求体**：\n", 1)[1] == raw[:100]
+    short = '{"x":1}'
+    assert invalid_payload_message(short).endswith(short)
+    try:
+        render_routed_delivery({"content": raw})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("invalid schema was rendered for the normal robot")

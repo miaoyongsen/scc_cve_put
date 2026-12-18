@@ -28,7 +28,7 @@ def test_manual_push_can_resend_sent_record_without_changing_original_sent_time(
     with Session(local) as db:
         db.add(msoc_monitor.MSOCDelivery(
             source_db="source.db", source_month="202611", source_id=99,
-            content='{"ticket_identifier":"T-99","priority":"High","disposal":"告警详情：test"}',
+            content='{"ticket_identifier":"T-99","priority":"High","disposal":"告警详情：test","cause":"Active","escalation":"test","ticket_url":""}',
             received_at="2026-11-26T09:00:00+08:00",
             sent=True, sent_at="2026-11-26T09:01:00+08:00",
             attempt_count=1,
@@ -61,7 +61,7 @@ def test_manual_push_marks_unsent_log_as_sent(monkeypatch):
     with Session(local) as db:
         db.add(msoc_monitor.MSOCDelivery(
             source_db="source.db", source_month="202611", source_id=100,
-            content="{}", received_at="2026-11-26T09:00:00+08:00",
+            content='{"logdata":"title: test"}', received_at="2026-11-26T09:00:00+08:00",
             sent=False, attempt_count=0,
         ))
         db.commit()

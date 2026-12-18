@@ -26,7 +26,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .core import Base, engine, auth
-from .msoc_log_format import render_delivery, split_markdown
+from .msoc_log_format import classify_payload, invalid_payload_message, render_routed_delivery, split_markdown
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/msoc", dependencies=[Depends(auth)])
@@ -238,9 +238,11 @@ def _notify_error(message):
                 )
                 for part in split_markdown(content, MAX_MESSAGE_BYTES):
                     _send_markdown(row.error_webhook, part)
+                return True
         except Exception as exc:
             # Alert delivery failure must not recursively generate another alert.
             log.error("MSOC error notification failed: %s", _safe_error(exc))
+    return False
 
 
 def _readonly_connection(path):
@@ -433,26 +435,64 @@ def _capture_records(source_db, records, include_unsent=True):
 
 
 def _format_delivery(row):
-    return render_delivery(row)
+    return render_routed_delivery(row)
 
 
-def _send_deliveries(deliveries, webhook):
-    """Send only unsent records from this poll's current time window."""
+def _send_invalid_delivery(row):
+    """Notify the error robot only. Its success counts as delivery of this log."""
+    return _notify_error(invalid_payload_message(row["content"]))
+
+
+def _send_deliveries(deliveries, webhook, normal_enabled=True, error_enabled=True):
+    """Route each current-window record to the appropriate robot."""
     if not deliveries:
         return 0
-    groups, current, current_bytes = [], [], 0
+    groups, current, current_bytes, current_kind = [], [], 0, None
+    sent_count = 0
     for row in deliveries:
-        item = _format_delivery(row)
+        kind = classify_payload(row["content"])
+        if kind == "invalid":
+            if not error_enabled:
+                continue
+            with Session(engine) as db:
+                delivery = db.get(MSOCDelivery, row["id"])
+                if delivery is None or delivery.sent or delivery.attempt_count:
+                    continue
+                delivery.attempt_count = (delivery.attempt_count or 0) + 1
+                db.commit()
+            delivered = _send_invalid_delivery(row)
+            sent_at = _now()
+            with Session(engine) as db:
+                delivery = db.get(MSOCDelivery, row["id"])
+                if delivery and not delivery.sent:
+                    if delivered:
+                        delivery.sent = True
+                        delivery.sent_at = sent_at
+                        delivery.last_error = ""
+                    else:
+                        delivery.last_error = "异常请求体告警发送失败"
+                db.commit()
+            if delivered:
+                _save_status(last_push=sent_at)
+                sent_count += 1
+            continue
+        if not normal_enabled:
+            continue
+        item = render_routed_delivery(row, kind)
         item_bytes = len(item.encode("utf-8"))
-        if current and (len(current) >= 4 or current_bytes + item_bytes > MAX_MESSAGE_BYTES - 200):
+        if current and (kind != current_kind or len(current) >= 4 or
+                        current_bytes + item_bytes > MAX_MESSAGE_BYTES - 200):
             groups.append(current)
             current, current_bytes = [], 0
+        current_kind = kind
         current.append((row, item))
         current_bytes += item_bytes
     if current:
         groups.append(current)
 
-    sent_count = 0
+    if groups and not webhook:
+        raise RuntimeError("正常推送已启用，但尚未配置企业微信 Webhook")
+
     for group in groups:
         group_rows = [item[0] for item in group]
         with Session(engine) as db:
@@ -509,11 +549,9 @@ def _poll_once_impl():
         _state["last_query_count"] = len(source_records)
         _state["last_captured_count"] = captured + backfilled
 
-    pushed = 0
-    if config.wecom_enabled:
-        if not config.wecom_webhook:
-            raise RuntimeError("正常推送已启用，但尚未配置企业微信 Webhook")
-        pushed = _send_deliveries(unsent, config.wecom_webhook)
+    pushed = _send_deliveries(unsent, config.wecom_webhook,
+                              normal_enabled=config.wecom_enabled,
+                              error_enabled=config.error_enabled and bool(config.error_webhook))
 
     counts = _delivery_counts(source_db)
     return {
@@ -885,9 +923,6 @@ def manually_push_log(month: str, record_id: int):
         raise HTTPException(409, "另一条手动推送正在执行，请稍后再试")
     try:
         config = _config()
-        if not config.wecom_webhook:
-            _notify_error("MSOC 手动推送失败：正常推送 Webhook 未配置")
-            raise HTTPException(422, "请先在 MSOC 推送配置中保存正常推送机器人 Webhook")
         source_db = _canonical_db_path(config.db_path)
         with Session(engine) as db:
             row = db.scalar(select(MSOCDelivery).where(
@@ -905,10 +940,17 @@ def manually_push_log(month: str, record_id: int):
             db.add(audit)
             db.commit()
             audit_id = audit.id
+        kind = classify_payload(entry["content"])
         try:
-            content = _format_delivery(entry)
-            for part in split_markdown(content, MAX_MESSAGE_BYTES):
-                _send_markdown(config.wecom_webhook, part)
+            if kind == "invalid":
+                if not _send_invalid_delivery(entry):
+                    raise RuntimeError("异常请求体告警发送失败或异常机器人未启用")
+            else:
+                if not config.wecom_webhook:
+                    raise RuntimeError("正常推送 Webhook 未配置")
+                content = render_routed_delivery(entry, kind)
+                for part in split_markdown(content, MAX_MESSAGE_BYTES):
+                    _send_markdown(config.wecom_webhook, part)
         except Exception as exc:
             message = _safe_error(exc)
             try:
@@ -919,8 +961,10 @@ def manually_push_log(month: str, record_id: int):
                     db.commit()
             except Exception:
                 log.exception("MSOC manual push audit could not be saved")
-            _notify_error("MSOC 手动推送失败：" + message)
-            raise HTTPException(502, "手动推送失败：" + message[:300])
+            if kind != "invalid":
+                _notify_error("MSOC 手动推送失败：" + message)
+            status_code = 422 if kind != "invalid" and not config.wecom_webhook else 502
+            raise HTTPException(status_code, "手动推送失败：" + message[:300])
 
         sent_at = _now()
         with Session(engine) as db:

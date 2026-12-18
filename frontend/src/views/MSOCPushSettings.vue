@@ -50,7 +50,7 @@
 
     <n-card title="正常日志推送机器人" style="margin-top:16px">
       <n-alert type="info" style="margin-bottom:12px">
-        关闭正常推送时，监控仍会把查询到的日志保存到 SCC_CVE，状态显示为未发送。只推送当前查询窗口内首次待发送的记录；发送失败后保留未发送状态，不自动补推。
+        关闭正常推送时，正常日志仍保存到 SCC_CVE，状态显示为未发送；不符合两种升级请求体的日志仍由已启用的异常告警机器人处理。只推送当前查询窗口内首次待发送的记录；发送失败后保留未发送状态，不自动补推。
       </n-alert>
       <n-form-item label="启用正常推送"><n-switch v-model:value="form.wecom_enabled"/></n-form-item>
       <n-form-item label="企业微信机器人 Webhook">
@@ -65,7 +65,7 @@
 
     <n-card title="异常告警机器人" style="margin-top:16px">
       <n-alert type="warning" style="margin-bottom:12px">
-        数据库不可访问、查询失败、正常推送失败时，使用此独立机器人发送异常告警。每次发生异常均发送告警，不按时间或异常内容去重；异常告警机器人自身发送失败不会循环告警。
+        数据库不可访问、查询失败、正常推送失败或请求体不符合两种升级类型时，使用此独立机器人发送异常告警。异常请求体只展示前 100 个字符，原始日志完整保留。每次发生异常均发送告警，不按时间或异常内容去重；异常告警机器人自身发送失败不会循环告警。
       </n-alert>
       <n-form-item label="启用异常告警"><n-switch v-model:value="form.error_enabled"/></n-form-item>
       <n-form-item label="异常告警 Webhook">

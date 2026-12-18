@@ -168,6 +168,66 @@ def render_delivery(row):
         return "## MSOC 安全告警通知\n\n**原始内容**\n" + _display(str(raw))
 
 
+# Route on the exact top-level keys, not on the words inside a log.
+AUTO_KEYS = frozenset({"logdata"})
+MANUAL_KEYS = frozenset({"disposal", "priority", "cause", "ticket_identifier", "escalation", "ticket_url"})
+
+
+def classify_payload(raw):
+    try:
+        obj = json.loads(raw, object_pairs_hook=_ObjectPairs)
+    except (ValueError, TypeError, RecursionError):
+        return "invalid"
+    if not isinstance(obj, _ObjectPairs):
+        return "invalid"
+    names = [key for key, _ in obj]
+    # Duplicate outer keys are ambiguous. Inner logdata fields remain unrestricted.
+    if len(names) != len(set(names)):
+        return "invalid"
+    keys = frozenset(names)
+    if keys == AUTO_KEYS:
+        return "auto"
+    if keys == MANUAL_KEYS:
+        return "manual"
+    return "invalid"
+
+
+def render_manual_delivery(row):
+    """Fixed template for a manually escalated ISM ticket."""
+    fields = dict(json.loads(row["content"], object_pairs_hook=_ObjectPairs))
+    lines = ["## MSOC 人工升级情报通知"]
+    for key, label in (
+        ("ticket_identifier", "工单编号"),
+        ("priority", "告警等级"),
+        ("cause", "告警状态"),
+        ("escalation", "升级事件"),
+        ("disposal", "处置建议"),
+        ("ticket_url", "工单链接"),
+    ):
+        value = fields[key]
+        text = "" if value is None else _text(value).strip()
+        shown = _severity(text) if key == "priority" else _display(text)
+        lines.append("**" + label + "**：" + shown)
+    return "\n\n".join(lines)
+
+
+def render_routed_delivery(row, kind=None):
+    """Only the two recognized schemas may be sent to the normal robot."""
+    kind = classify_payload(row["content"]) if kind is None else kind
+    if kind == "manual":
+        return render_manual_delivery(row)
+    if kind == "auto":
+        return render_delivery(row).replace("## MSOC 安全告警通知",
+                                            "## MSOC AI 自动升级情报通知", 1)
+    raise ValueError("MSOC 请求体格式异常")
+
+
+def invalid_payload_message(raw):
+    """Keep the entire source in SQLite; alert with at most 100 characters."""
+    preview = str(raw)[:100]
+    return "MSOC 请求体格式异常（不符合两种升级类型）\n\n**请求体**：\n" + _display(preview)
+
+
 def split_markdown(content, limit=3800):
     """Produce complete UTF-8 chunks; no truncation and no lost characters."""
     if len(content.encode("utf-8")) <= limit:
