@@ -47,7 +47,7 @@ def test_missing_fields_unknown_and_unstructured():
 def test_legacy_and_json_payloads():
     body = render_delivery(item({"ticket_identifier": "T-99", "priority": "High",
                                  "disposal": "告警详情：test\n建议：确认"}))
-    assert "T-99" in body and "%2F%23ticket%2FT-99" in body and "确认" in body
+    assert "T-99" in body and "/#ticket/T-99" in body and "确认" in body
     assert "recent**：true" in render_delivery(item({"recent": True}))
     assert "nested" in render_delivery(item({"logdata": '{"title":"nested","other":42}'}))
     assert "bad text" in render_delivery({"content": "bad text", "received_at": ""})
@@ -149,7 +149,7 @@ def test_exact_outer_keys_classify_the_two_schemas():
     assert classify_payload("bad text") == "invalid"
 
 
-def test_two_templates_and_no_fabricated_manual_ticket_link():
+def test_two_templates_and_generated_manual_ticket_link():
     auto = render_routed_delivery(item({"logdata": "title: example\nseverity: Medium\nnew field: custom"}))
     assert auto.startswith("## MSOC AI 自动升级情报通知")
     assert "**new field**：custom" in auto
@@ -160,9 +160,9 @@ def test_two_templates_and_no_fabricated_manual_ticket_link():
     assert "**告警状态**：Escalated" in manual
     assert "**升级事件**：手工升级事件" in manual
     assert "**处置建议**：检查来源\n确认权限" in manual
-    assert "**工单链接**：https://example.org/tickets/T-99" in manual
-    assert "msocism" not in manual
-    assert render_routed_delivery(item(dict(manual_payload(), ticket_url=""))).endswith("**工单链接**：")
+    link = "https://msocism.ey.com.cn/NimsoftServiceDesk/servicedesk/sso/msocism.ey.com.cn?redirectUrl=/#ticket/T-99"
+    assert manual.endswith("**工单链接**：" + link)
+    assert render_routed_delivery(item(dict(manual_payload(), ticket_url=""))).endswith("**工单链接**：" + link)
 
 
 def test_invalid_alert_is_limited_to_100_characters():
@@ -218,13 +218,31 @@ def test_vendor_auto_contiguous_fields_and_semicolons_in_description():
         "Please contact user; confirm software.",
     ]:
         assert expected in body, (expected, body)
-    assert "工单链接" not in body and "msocism" not in body
+    assert body.endswith("**工单链接**：https://msocism.ey.com.cn/NimsoftServiceDesk/servicedesk/sso/msocism.ey.com.cn?redirectUrl=/#ticket/300-212367")
     assert body.index("**处置建议**") > body.index("**告警分析**")
 
 
 def test_vendor_plain_description_and_link_and_legacy_fallback():
     plain = render_routed_delivery(item({"logdata": "0;;T-9;Test;https://example.org/ticket;body;with;semicolons"}))
-    assert "**工单链接**：https://example.org/ticket" in plain
+    assert plain.endswith("**工单链接**：https://msocism.ey.com.cn/NimsoftServiceDesk/servicedesk/sso/msocism.ey.com.cn?redirectUrl=/#ticket/T-9")
     assert "body;with;semicolons" in plain
     legacy = render_routed_delivery(item({"logdata": "title: example\nseverity: High\nnew field: a;b;c;d;e;f"}))
     assert "**标题**：example" in legacy and "**new field**：a;b;c;d;e;f" in legacy
+
+
+def test_ticket_link_formula_at_bottom_for_both_types_and_legacy():
+    expected = "https://msocism.ey.com.cn/NimsoftServiceDesk/servicedesk/sso/msocism.ey.com.cn?redirectUrl=/#ticket/300-213386"
+    payloads = [
+        dict(manual_payload(), ticket_identifier="300-213386", ticket_url=""),
+        dict(manual_payload(), ticket_identifier="300-213386", ticket_url="https://example.org/old"),
+        {"logdata": "3;Escalated;300-213386;Test;;Suggestion: check.Analysis Result:title: alert"},
+        {"logdata": "ticket_identifier: 300-213386\ntitle: alert\nunknown field: raw"},
+    ]
+    for payload in payloads:
+        result = render_routed_delivery(item(payload))
+        assert result.endswith("**工单链接**：" + expected)
+        assert result.count("**工单链接**：") == 1
+    no_ticket = render_routed_delivery(item(dict(manual_payload(), ticket_identifier="", ticket_url="")))
+    assert "工单链接" not in no_ticket
+    fallback = render_routed_delivery(item(dict(manual_payload(), ticket_identifier="", ticket_url="https://example.org/old")))
+    assert fallback.endswith("**工单链接**：https://example.org/old")

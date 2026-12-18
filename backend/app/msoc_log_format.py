@@ -1,9 +1,8 @@
 """Deterministic MSOC logdata rendering; never modifies the stored source."""
 import json
 import re
-from urllib.parse import quote
 
-ISM_BASE_URL = "https://msocism.ey.com.cn/NimsoftServiceDesk/servicedesk/sso/msocism.ey.com.cn?redirectUrl="
+ISM_BASE_URL = "https://msocism.ey.com.cn/NimsoftServiceDesk/servicedesk/sso/msocism.ey.com.cn?redirectUrl=/#ticket/"
 ALIASES = {
     "标题": ("title", "alert title", "alert name", "标题", "告警标题"),
     "告警等级": ("severity", "priority", "level", "告警等级", "严重程度", "等级"),
@@ -64,6 +63,14 @@ def _text(value):
 def _display(value):
     # Prevent upstream text from embedding WeCom mentions or HTML formatting.
     return value.replace("<", "＜").replace(">", "＞")
+
+
+def _ticket_link(ticket, fallback=""):
+    """Use the requested ISM deep-link formula for a valid ticket identifier."""
+    ticket = str(ticket or "").strip()
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,80}", ticket):
+        return ISM_BASE_URL + ticket
+    return str(fallback or "").strip()
 
 
 def _severity(value):
@@ -148,10 +155,11 @@ def render_delivery(row):
                 sources.append(key)
         lines = ["## MSOC 安全告警通知"]
         tickets = values.get("工单编号", {})
-        ticket = next((original for original, _ in tickets if original), "")
-        if "工单链接" not in values and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", ticket):
-            link = ISM_BASE_URL + quote("/#ticket/" + ticket, safe="")
-            values["工单链接"] = {(link, link): []}
+        linked = [_ticket_link(text) for _, text in tickets if text]
+        linked = [link for link in linked if link]
+        links = values.pop("工单链接", {})
+        if linked:
+            links = {(link, link): [] for link in linked}
         order = list(ALIASES)
         for label in order + [label for label in values if label not in order]:
             if label not in values:
@@ -163,6 +171,9 @@ def render_delivery(row):
             lines.extend(["**原始内容**", _display(remainder)])
         elif not pairs:
             lines.extend(["**原始内容**", _display(_text(raw))])
+        for _, link in links:
+            if link:
+                lines.append("**工单链接**：" + _display(link))
         return "\n\n".join(lines)
     except Exception:
         # A malformed payload must not prevent other records from being delivered.
@@ -203,12 +214,17 @@ def render_manual_delivery(row):
         ("cause", "告警状态"),
         ("escalation", "升级事件"),
         ("disposal", "处置建议"),
-        ("ticket_url", "工单链接"),
     ):
         value = fields[key]
         text = "" if value is None else _text(value).strip()
         shown = _severity(text) if key == "priority" else _display(text)
         lines.append("**" + label + "**：" + shown)
+    ticket = fields["ticket_identifier"]
+    provided = fields["ticket_url"]
+    link = _ticket_link("" if ticket is None else _text(ticket),
+                        "" if provided is None else _text(provided))
+    if link:
+        lines.append("**工单链接**：" + _display(link))
     return "\n\n".join(lines)
 
 
@@ -281,16 +297,19 @@ def _render_vendor_auto(parts):
     lines = ["## MSOC AI 自动升级情报通知"]
     for label, value in (
         ("工单编号", ticket), ("告警等级", priority), ("告警状态", cause),
-        ("升级事件", escalation), ("工单链接", url),
+        ("升级事件", escalation),
     ):
         value = value.strip()
         if value:
             shown = _severity(value) if label == "告警等级" else _display(value)
             lines.append("**" + label + "**：" + shown)
+    link = _ticket_link(ticket, url)
     sections = list(VENDOR_SECTION.finditer(body))
     if not sections:
         if body.strip():
             lines.extend(["**告警正文**", _display(body.strip())])
+        if link:
+            lines.append("**工单链接**：" + _display(link))
         return "\n\n".join(lines)
     prefix = body[:sections[0].start()].strip()
     if prefix:
@@ -308,6 +327,8 @@ def _render_vendor_auto(parts):
             lines.extend(_render_vendor_analysis(value))
     for suggestion in suggestions:
         lines.extend(["**处置建议**", _display(suggestion)])
+    if link:
+        lines.append("**工单链接**：" + _display(link))
     return "\n\n".join(lines)
 
 
