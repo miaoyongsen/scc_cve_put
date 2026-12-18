@@ -35,14 +35,22 @@ class ReviewAIResult(Base):
     evidence_url:Mapped[str]=mapped_column(Text,default="")
     verification:Mapped[str]=mapped_column(Text,default="")
     last_updated:Mapped[str]=mapped_column(String(40),default="",nullable=False)
+    last_updated_source:Mapped[str]=mapped_column(Text,default="",nullable=False)
     created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),default=lambda:datetime.now(timezone.utc))
 
 
 Base.metadata.create_all(engine)
 # SQLite already has this table on existing SCC installations.
-if "last_updated" not in {c["name"] for c in inspect(engine).get_columns("review_ai_results")}:
+_existing_ai_columns={c["name"] for c in inspect(engine).get_columns("review_ai_results")}
+if "last_updated" not in _existing_ai_columns:
     with engine.begin() as conn:
         conn.execute(text("ALTER TABLE review_ai_results ADD COLUMN last_updated VARCHAR(40) NOT NULL DEFAULT ''"))
+if "last_updated_source" not in _existing_ai_columns:
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE review_ai_results ADD COLUMN last_updated_source TEXT NOT NULL DEFAULT ''"))
+        # Previously all values came from NVD lastModified, not from CVE official records.
+        # Clear these unlabelled values so they are not mislabeled as official record updates.
+        conn.execute(text("UPDATE review_ai_results SET last_updated = '' WHERE last_updated_source = ''"))
 
 
 class StartBatch(BaseModel):
@@ -59,7 +67,7 @@ def _grade(score):
 
 
 def _verified_nvd_timestamp(value):
-    """Normalize an actual NVD lastModified timestamp to UTC, never infer one."""
+    """Normalize an official timestamp to UTC, never infer one."""
     if not isinstance(value,str) or not value.strip():
         return ""
     try:
@@ -73,6 +81,34 @@ def _verified_nvd_timestamp(value):
         return dt.isoformat(timespec="seconds")
     except (ValueError,OverflowError):
         return ""
+
+
+def _official_cve_record_update(cve):
+    """Read the CVE Program's authoritative CVE Record dateUpdated for this ID.
+
+    This is a CVE Record update, not necessarily a vendor advisory update.
+    It must not be confused with NVD's lastModified or the AI query date.
+    """
+    try:
+        with httpx.Client(timeout=12,follow_redirects=False,trust_env=False) as client:
+            response=client.get("https://cveawg.mitre.org/api/cve/"+cve,
+                headers={"Accept":"application/json","User-Agent":"SCC-CVE/1.0"})
+            response.raise_for_status()
+            data=response.json()
+        metadata=data.get("cveMetadata") or {}
+        if str(metadata.get("cveId") or "").upper()!=cve:
+            return None
+        if str(metadata.get("state") or "").upper()!="PUBLISHED":
+            return None
+        updated=_verified_nvd_timestamp(metadata.get("dateUpdated"))
+        if not updated:
+            return None
+        return {"last_updated":updated,
+                "last_updated_source":"https://www.cve.org/CVERecord?id="+cve}
+    except (httpx.HTTPError,ValueError,TypeError) as exc:
+        log.warning("Official CVE date verification unavailable for %s: %s",
+                    cve,type(exc).__name__)
+    return None
 
 
 def _official_nvd_grade(cve):
@@ -197,7 +233,8 @@ def _chat(cves,skill,model,key):
     payload={"cves":[{"cve_id":x["cve_id"],"title":x["title"],
         "official_severity":x.get("official_severity"),
         "official_evidence_url":x.get("official_evidence_url") or "",
-        "official_last_updated":x.get("official_last_updated") or ""} for x in cves]}
+        "official_last_updated":x.get("official_last_updated") or "",
+        "official_last_updated_source":x.get("official_last_updated_source") or ""} for x in cves]}
     with httpx.Client(timeout=90,follow_redirects=False,trust_env=False) as client:
         response=client.post("https://api.deepseek.com/chat/completions",
             headers={"Authorization":"Bearer "+key},
@@ -232,6 +269,7 @@ def _work(job_id,records,skill_info,model,key):
     try:
         done=0;verified_count=0;unknown_count=0;failed=0
         nvd_cache={}
+        official_date_cache={}
         nvd_last_request=0.0
         for offset in range(0,len(records),20):
             batch=records[offset:offset+20]
@@ -257,7 +295,11 @@ def _work(job_id,records,skill_info,model,key):
                             break
                 row["official_severity"]=(nvd_cache[code] or {}).get("severity")
                 row["official_evidence_url"]=(nvd_cache[code] or {}).get("url","")
-                row["official_last_updated"]=(nvd_cache[code] or {}).get("last_updated","")
+                if code not in official_date_cache:
+                    official_date_cache[code]=_official_cve_record_update(code)
+                verified_date=official_date_cache[code] or {}
+                row["official_last_updated"]=verified_date.get("last_updated","")
+                row["official_last_updated_source"]=verified_date.get("last_updated_source","")
             _update(job_id,stage="批量调用 AI Skill")
             skill=type("SkillView",(),skill_info)()
             try:
@@ -271,9 +313,10 @@ def _work(job_id,records,skill_info,model,key):
             for row in batch:
                 raw=mapping.get(row["cve_id"])
                 severity,url,verification=_check_result(row["cve_id"],raw,nvd_cache.get(row["cve_id"]))
-                # Only persist a date that was retrieved from NVD for this exact CVE.
-                # AI output is never sufficient proof of an update timestamp.
-                last_updated=(nvd_cache.get(row["cve_id"]) or {}).get("last_updated","")
+                # Use only the published CVE Program record's dateUpdated.
+                # Ignore model-suggested dates and NVD enrichment timestamps.
+                last_updated=row.get("official_last_updated","")
+                last_updated_source=row.get("official_last_updated_source","")
                 if severity=="无法判断":unknown_count+=1
                 else:verified_count+=1
                 with Session(engine) as db:
@@ -293,6 +336,7 @@ def _work(job_id,records,skill_info,model,key):
                     entry.evidence_url=url
                     entry.verification=verification
                     entry.last_updated=last_updated
+                    entry.last_updated_source=last_updated_source
                     entry.created_at=datetime.now(timezone.utc)
                     # Only a separately verified official grade is accepted.
                     # Never replace previously established high/critical (or other)
@@ -305,7 +349,8 @@ def _work(job_id,records,skill_info,model,key):
                     status=("failed" if not mapping else ("success" if severity!="无法判断" else "unknown")),
                     result={"cve_id":row["cve_id"],"severity":severity,
                             "evidence_url":url,"verification":verification,
-                            "last_updated":last_updated},
+                            "last_updated":last_updated,
+                            "last_updated_source":last_updated_source},
                     batch_id=job_id)
                 done+=1
                 _update(job_id,completed=done,verified=verified_count,unknown=unknown_count,failed=failed)
@@ -384,4 +429,5 @@ def review_ai_results():
             "cve_id":row.cve,"severity":row.severity,
             "evidence_url":row.evidence_url,"verification":row.verification,
             "last_updated":row.last_updated or "",
+            "last_updated_source":row.last_updated_source or "",
             "created_at":row.created_at} for row in records}}
