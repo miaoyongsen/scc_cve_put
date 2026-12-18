@@ -457,9 +457,16 @@ def list_vulnerabilities(page:int=1,size:int=20,severity:str="",source:str="",q:
     ordering=(sort_column.asc() if sort_order=="asc" else sort_column.desc()).nullslast()
     from .review import Review
     with Session(engine) as db:
-        # A reviewed vulnerability is visible only after successful delivery.
-        # Pending, sending and rejected review rows remain in the review workflow.
-        hidden_ids=select(Review.vulnerability_id).where(~Review.status.in_(("approved","recorded")))
+        # Review workflow and monitoring are distinct:
+        # - recorded: explicitly archived without a send
+        # - approved: visible only when this exact record has confirmed WeCom delivery
+        # Pending/queued/rejected and duplicate-only approvals are never monitoring rows.
+        hidden_ids=select(Review.vulnerability_id).join(
+            Vulnerability,Review.vulnerability_id==Vulnerability.id
+        ).where(
+            (Review.status!="recorded") &
+            ((Review.status!="approved") | (Vulnerability.wecom_sent.is_not(True)))
+        )
         stmt=select(Vulnerability).where(~Vulnerability.id.in_(hidden_ids))
         if severity:
             levels=[v for v in severity.split(",") if v in ("严重","高危","中危","低危","未知")]
@@ -526,9 +533,18 @@ def related_vulnerabilities(vuln_id:int):
         parent=db.get(Vulnerability,vuln_id)
         if not parent:raise HTTPException(404,"Not found")
         from .review import Review
-        hidden_ids=select(Review.vulnerability_id).where(~Review.status.in_(("approved","recorded")))
-        if db.scalar(select(Review.id).where(
-            Review.vulnerability_id==vuln_id,~Review.status.in_(("approved","recorded"))
+        hidden_ids=select(Review.vulnerability_id).join(
+            Vulnerability,Review.vulnerability_id==Vulnerability.id
+        ).where(
+            (Review.status!="recorded") &
+            ((Review.status!="approved") | (Vulnerability.wecom_sent.is_not(True)))
+        )
+        if db.scalar(select(Review.id).join(
+            Vulnerability,Review.vulnerability_id==Vulnerability.id
+        ).where(
+            Review.vulnerability_id==vuln_id,
+            (Review.status!="recorded") &
+            ((Review.status!="approved") | (Vulnerability.wecom_sent.is_not(True)))
         )) is not None:
             raise HTTPException(404,"Not found")
         if not parent.cve:return {"code":0,"data":[],"message":"success"}
