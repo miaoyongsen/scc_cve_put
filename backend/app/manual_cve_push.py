@@ -259,13 +259,13 @@ def resolve_cve(cve):
 
 
 def _ready(item):
-    return bool(item.get("title") and item.get("severity") in KNOWN_LEVELS)
+    return bool(item.get("title") and item.get("severity") in ("严重","高危"))
 
 
 def _prepared_item(cve):
     item=resolve_cve(cve)
     if not _ready(item):
-        raise HTTPException(422, "已查询到 CVE，但标题或危害等级不完整，暂时不能推送")
+        raise HTTPException(422, "只有严重、高危且标题完整的 CVE 才允许推送")
     # Never mark a source vulnerability as sent by a manual override.
     # Use a separate tracking key, leaving collection and audit states untouched.
     item=dict(item)
@@ -355,8 +355,14 @@ def pending_manual_entries():
         rows=db.scalars(select(ManualCVEQueue).where(
             ManualCVEQueue.status=="queued"
         ).order_by(ManualCVEQueue.id.asc())).all()
-        return [(json.loads(row.item_json),
-                 format_wecom_with_ai(json.loads(row.item_json))) for row in rows]
+        eligible=[]
+        for row in rows:
+            item=json.loads(row.item_json)
+            # Old queued low/unknown records stay queued and unsent.
+            if not _ready(item):
+                continue
+            eligible.append((item,format_wecom_with_ai(item)))
+        return eligible
 
 
 def confirm_manual_delivery(items):
