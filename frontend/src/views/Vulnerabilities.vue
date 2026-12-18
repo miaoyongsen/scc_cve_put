@@ -38,7 +38,7 @@
 <n-text>漏洞：{{editingReview?.title||'—'}}</n-text>
 <n-text>CVE 编号</n-text><n-input v-model:value="reviewEditCve" placeholder="CVE-2026-12345" clearable/>
 <n-text>危害等级</n-text><n-select v-model:value="reviewEditSeverity" :options="reviewSeverityOptions" style="width:100%"/>
-<n-alert v-if="!readyToSaveApproval(reviewEditCve,reviewEditSeverity)" type="info">确认推送需要 CVE 和明确等级；但编辑保存只需满足其中一项。</n-alert>
+<n-alert v-if="!readyToSaveApproval(reviewEditCve,reviewEditSeverity)" type="info">确认推送需要有效 CVE，且危害等级只能为严重或高危；编辑保存规则不变。</n-alert>
 <n-space justify="end"><n-button @click="showReviewEdit=false">取消</n-button><n-button type="primary" :disabled="!canSaveReviewEdit(reviewEditCve,reviewEditSeverity)" :loading="savingReview" @click="saveReviewEdit">保存</n-button></n-space>
 </n-space></n-modal><n-modal v-model:show="showProgress" :mask-closable="false" preset="card" title="本次采集进度" style="width:min(760px,95vw)"><div style="max-height:380px;overflow:auto"><div v-for="(item,i) in progressSummary.details" :key="i" style="padding:10px;border-bottom:1px solid #ddd"><strong>{{i+1}}. {{item.name}} — {{item.status==='running'?'采集中':item.status==='error'?'失败':'完成'}}</strong><div>检测 {{item.items}}　→ 直接处理 {{item.direct??item.primary??0}}　→ 待审核 {{item.review_count??item.secondary??0}}　→ 新增 {{item.new}}</div><div style="font-size:12px;color:#888;margin-top:5px">过滤：等级 {{item.filtered_severity||0}} / 时间 {{item.filtered_date||0}} / 日期缺失 {{item.missing_date||0}} / 关键词 {{item.filtered_keyword||0}} / 其他规则 {{item.filtered_rule||0}}</div></div></div><div style="margin-top:14px"><strong>{{progressStatus==='running'?'正在采集……':'采集结束'}}</strong><p>本次检测 {{progressSummary.items||0}} 条；直接处理 {{progressSummary.direct??progressSummary.primary??0}} 条；待审核 {{progressSummary.review_count??progressSummary.secondary??0}} 条；新增 {{progressSummary.new||0}} 条</p><p v-if="progressSummary.errors?.length" style="color:red">{{progressSummary.errors.join('；')}}</p></div><template #footer><n-button @click="closeProgress">关闭</n-button></template></n-modal></main></div></template>
 <script setup>
@@ -119,7 +119,7 @@ function changeReviewPage(p){reviewPagination.page=p}
 const showReviewEdit=ref(false),editingReview=ref(null),reviewEditCve=ref(''),reviewEditSeverity=ref('未知'),savingReview=ref(false)
 const reviewSeverityOptions=['严重','高危','中危','低危','未知'].map(x=>({label:x,value:x}))
 function canSaveReviewEdit(cve,severity){return /^CVE-\d{4}-\d{4,}$/i.test((cve||'').trim()) || (!!severity && severity!=='未知')}
-function readyToSaveApproval(cve,severity){return /^CVE-\d{4}-\d{4,}$/i.test((cve||'').trim()) && !!severity && severity!=='未知'}
+function readyToSaveApproval(cve,severity){return /^CVE-\d{4}-\d{4,}$/i.test((cve||'').trim()) && ['严重','高危'].includes(severity)}
 function editReview(row){editingReview.value=row;reviewEditCve.value=row.cve||'';reviewEditSeverity.value=row.severity||'未知';showReviewEdit.value=true}
 async function saveReviewEdit(){
   if(!editingReview.value||savingReview.value)return
@@ -233,7 +233,7 @@ async function openReviews(){checkedReviewIds.value=[];reviewPagination.page=1;a
 async function reviewAction(row,action){
   if(row.review_status!=='pending'){msg.warning('该记录已经处理，请查看审核状态');return}
   if(action==='approve'){
-    if(!readyToSaveApproval(row.cve,row.severity)){msg.warning('请先编辑并保存有效 CVE 和明确危害等级');return}
+    if(!readyToSaveApproval(row.cve,row.severity)){msg.warning('请先编辑并保存有效 CVE，且等级只能为严重或高危');return}
     if(!confirm('确认将 '+row.cve+' 加入下次采集合并推送？本次不会立即发送企业微信。'))return
   }
   try{
@@ -287,7 +287,7 @@ function displayReviewTitle(title){return String(title||'').replace(/^\[待核�
 const reviewColumns=[
   {type:'selection',multiple:true,fixed:'left',disabled:r=>r.review_status!=='pending'},
   {title:'操作',key:'actions',width:240,fixed:'left',render:r=>r.review_status!=='pending'
-    ? h(NTag,{type:r.review_status==='queued'?'info':'default'},()=>r.review_status==='queued'?'等待合并推送':r.review_status==='recorded'?'已记录·不推送':'已忽略（保留复盘）')
+    ? h(NTag,{type:r.review_status==='queued'?'info':'default'},()=>r.review_status==='queued'&&!['严重','高危'].includes(r.severity)?'未推送·等级不符':r.review_status==='queued'?'等待合并推送':r.review_status==='recorded'?'已记录·不推送':'已忽略（保留复盘）')
     : h(NSpace,{},()=>[
       h(NButton,{size:'small',onClick:()=>editReview(r)},()=> '编辑'),
       h(NButton,{size:'small',type:'primary',disabled:!readyToSaveApproval(r.cve,r.severity),onClick:()=>reviewAction(r,'approve')},()=> '确认推送'),
@@ -328,12 +328,18 @@ function renderMatchedKeywords(row){
     : h('span',{style:{color:'#999'}},'—')
 }
 function renderWecomStatus(row){
-  const status=row.wecom_sent===true?'已发送':row.wecom_sent===false?'未发送':'历史未记录'
+  const isVulnerability=!['article','article_review'].includes(row.content_type)
+  const blocked=isVulnerability && !['严重','高危'].includes(row.severity)
+  // Never erase an actual historical delivery; an ineligible record with
+  // no confirmed delivery must plainly show 未推送.
+  const unsent=blocked && row.wecom_sent!==true
+  const status=row.wecom_sent===true?'已发送':(unsent || row.wecom_sent===false)?'未推送':'历史未记录'
   const tooltip=row.wecom_sent===true
     ? (row.wecom_sent_at?'企业微信发送时间：'+formatDate(row.wecom_sent_at):'已确认发送，但历史记录未保存具体时间')
+    : blocked?'等级未达到严重或高危，已禁止推送'
     : row.wecom_sent===false?'尚无企业微信成功发送记录':'历史记录未保存发送状态'
   return h(NTooltip,{trigger:'hover',placement:'top'},{
-    trigger:()=>h(NTag,{size:'small',type:row.wecom_sent===true?'success':row.wecom_sent===false?'warning':'default'},()=>status),
+    trigger:()=>h(NTag,{size:'small',type:row.wecom_sent===true?'success':status==='未推送'?'warning':'default'},()=>status),
     default:()=>tooltip
   })
 }
