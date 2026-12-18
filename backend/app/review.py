@@ -183,8 +183,8 @@ def _validate_review_fields(cve: str, severity: str, complete: bool = False):
         raise HTTPException(422, "危害等级不合法")
     if not complete and not (code or severity != "未知"):
         raise HTTPException(422, "请填写有效 CVE 编号或选择非未知危害等级，至少满足一项")
-    if complete and (not code or severity == "未知"):
-        raise HTTPException(422, "请先补充有效 CVE 编号并选择明确的危害等级")
+    if complete and (not code or severity not in ("严重","高危")):
+        raise HTTPException(422, "确认推送必须有有效 CVE 编号，且危害等级只能为严重或高危")
     return code
 
 
@@ -213,7 +213,7 @@ def edit_pending(vulnerability_id: int, body: ReviewEditInput):
         review.manual_fields=True
         db.commit()
         return {"code":0,"data":{"id":vuln.id,"cve":vuln.cve,
-            "severity":vuln.severity,"ready":bool(cve and vuln.severity!="未知")},
+            "severity":vuln.severity,"ready":bool(cve and vuln.severity in ("严重","高危"))},
             "message":"saved"}
 
 
@@ -225,7 +225,8 @@ def confirm_queued_delivery(items):
     with Session(engine) as db:
         rows=db.scalars(
             select(Review).join(Vulnerability,Review.vulnerability_id==Vulnerability.id)
-            .where(Review.status=="queued",Vulnerability.key.in_(keys))
+            .where(Review.status=="queued",Vulnerability.key.in_(keys),
+                   Vulnerability.severity.in_(("严重","高危")))
         ).all()
         for review in rows:
             review.status="approved"
