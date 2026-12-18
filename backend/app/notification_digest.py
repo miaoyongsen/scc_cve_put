@@ -86,6 +86,7 @@ def add_approved_reviews_to_digest(digest):
     from .core import engine, Vulnerability, serialize
     from .review import Review
     from .legacy_notify import format_wecom_with_ai
+    from .notifications import delivery_allowed
 
     with Session(engine) as db:
         rows=db.execute(
@@ -98,6 +99,9 @@ def add_approved_reviews_to_digest(digest):
         reviewed_cves=set()
         for vuln in rows:
             item=serialize(vuln)
+            if not delivery_allowed(item,db):
+                # Do not close or mark as delivered; preserve this review for correction.
+                continue
             cve=(item.get("cve") or "").upper()
             # Normal review save already enforces a unique CVE.
             if cve and cve in reviewed_cves:
@@ -109,6 +113,8 @@ def add_approved_reviews_to_digest(digest):
     from .manual_cve_push import pending_manual_entries
     manual_entries=pending_manual_entries()
     if manual_entries:
+        # Queued manual items may have been created before the mandatory policy.
+        manual_entries=[(item,msg) for item,msg in manual_entries if delivery_allowed(item)]
         manual_cves={(item.get("cve") or "").upper() for item,_ in manual_entries}
         entries=[(item,msg) for item,msg in entries if (item.get("cve") or "").upper() not in manual_cves]
         entries=manual_entries+entries
@@ -141,6 +147,8 @@ def _flush_digest_locked():
         entries=digest[kind]
         if kind=="vulnerability":
             from .notifications import filter_delivered_entries
+            # Last mandatory gate, immediately before building and sending WeCom payload.
+            # Re-read persisted severities to reject stale or downgraded queue entries.
             entries=filter_delivered_entries(entries)
         if not entries:continue
         if not webhook:
