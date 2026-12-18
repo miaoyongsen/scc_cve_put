@@ -123,6 +123,10 @@ def send_vulnerability(item, ai_enabled=None):
     from .push_config import current
     c=current()
     is_article=item.get("content_type") in ("article","article_review")
+    from .notifications import severity_allows_push
+    # Unconditional policy: config filters may narrow, but never widen, eligibility.
+    if not is_article and not severity_allows_push(item):
+        return {}
     if not is_article and item.get("cve"):
         from sqlalchemy.orm import Session
         from .core import engine
@@ -153,6 +157,9 @@ def send_vulnerability(item, ai_enabled=None):
 
 
 def _send_direct(item,message,c):
+    from .notifications import severity_allows_push
+    if item.get("content_type") not in ("article","article_review") and not severity_allows_push(item):
+        return {}
     result={}
     webhook=c["wecom_webhook"] if c["wecom_enabled"] else ""
     if webhook or os.getenv("WECHAT_WEBHOOK_URL"):
