@@ -6,6 +6,32 @@ import httpx
 import re
 from contextlib import contextmanager
 
+# Mandatory final gate: vulnerability intelligence may be sent only at these levels.
+# Security articles use a different workflow and retain their existing rules.
+ALLOWED_PUSH_SEVERITIES=frozenset(("严重","高危"))
+
+
+def severity_allows_push(item):
+    return str(item.get("severity") or "").strip() in ALLOWED_PUSH_SEVERITIES
+
+
+def delivery_allowed(item, db=None):
+    """Fail closed for vulnerability alerts, including queued/stale DB records."""
+    if item.get("content_type") in ("article","article_review"):
+        return True
+    if not severity_allows_push(item):
+        return False
+    key=str(item.get("key") or "")
+    if key and db is not None:
+        from sqlalchemy import select
+        from .core import Vulnerability
+        current=db.scalar(select(Vulnerability.severity).where(Vulnerability.key==key))
+        # No persisted record is normal for some automatic collectors. If a
+        # record exists, do not let a stale queued item override its severity.
+        if current is not None and str(current).strip() not in ALLOWED_PUSH_SEVERITIES:
+            return False
+    return True
+
 # Serialize the check + send + confirmed-state write across all CVE send paths.
 _cve_delivery_lock = threading.RLock()
 
@@ -50,10 +76,13 @@ def filter_delivered_entries(entries):
     from .manual_cve_push import confirm_manual_delivery
     kept=[];seen=set()
     with Session(engine) as db:
+        blocked=[(item,msg) for item,msg in entries if not delivery_allowed(item,db)]
         sent=[(item,msg) for item,msg in entries
-              if delivery_cve(item) and already_delivered(db,delivery_cve(item))]
+              if delivery_allowed(item,db) and delivery_cve(item) and already_delivered(db,delivery_cve(item))]
         recorded=[(item,msg) for item,msg in entries
-                  if delivery_cve(item) and recorded_without_delivery(db,delivery_cve(item))]
+                  if delivery_allowed(item,db) and delivery_cve(item) and recorded_without_delivery(db,delivery_cve(item))]
+    for item,msg in blocked:
+        log_run(item,'direct','等级拦截','最终推送仅允许严重、高危；本条未推送')
     for item,msg in sent:
         log_run(item,'direct','重复跳过','重复 CVE，历史已推送')
         confirm_queued_delivery([item])
@@ -64,7 +93,7 @@ def filter_delivered_entries(entries):
             log_run(item,'direct','仅记录跳过','该 CVE 已选择仅记录，禁止自动推送')
     for item,msg in entries:
         code=delivery_cve(item)
-        if any(item is x for x,_ in sent) or any(item is x for x,_ in recorded):continue
+        if any(item is x for x,_ in blocked) or any(item is x for x,_ in sent) or any(item is x for x,_ in recorded):continue
         if code and code in seen:
             log_run(item,'direct','重复跳过','重复 CVE，本轮已入推送队列')
             continue
