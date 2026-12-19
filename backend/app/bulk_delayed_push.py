@@ -9,7 +9,7 @@ from sqlalchemy import Integer, String, Text, DateTime, ForeignKey, select, func
 from sqlalchemy.orm import Mapped, mapped_column, Session
 
 from .core import Base, engine, auth, Vulnerability, log_run, serialize
-from .notifications import delivery_allowed, delivery_cve, cve_delivery_guard, send_wecom_markdown, mark_wecom_delivered
+from .notifications import delivery_allowed, delivery_cve, already_delivered, cve_delivery_guard, send_wecom_markdown, mark_wecom_delivered
 
 log=logging.getLogger(__name__)
 router=APIRouter(prefix="/api/v1/vulnerabilities/bulk-push", dependencies=[Depends(auth)])
@@ -61,8 +61,8 @@ def schedule_bulk_push(body:BulkPushRequest):
     due=now+DELAY
     scheduled=[]
     skipped=[]
-    # Serialize enqueue against the local sender. No historical CVE dedup here:
-    # this is a deliberate user-initiated resend, unlike automated notifications.
+    # Serialize enqueue against the local sender and skip CVEs with a confirmed
+    # historical WeCom delivery. Record-only CVEs remain eligible for compensation.
     with cve_delivery_guard():
         with Session(engine) as db:
             from .review import Review
@@ -81,6 +81,9 @@ def schedule_bulk_push(body:BulkPushRequest):
                 code=delivery_cve(serialize(chosen))
                 if not code:
                     skipped.append({"id":vid,"reason":"缺少有效的 CVE 编号"})
+                    continue
+                if already_delivered(db,code):
+                    skipped.append({"id":vid,"reason":"该 CVE 历史已成功推送，无需重复推送"})
                     continue
                 if code in queued_cves or code in seen_cves:
                     skipped.append({"id":vid,"reason":"同一 CVE 已加入延时推送队列"})
@@ -133,7 +136,7 @@ def delayed_bulk_push_status():
 
 
 def _eligible_item(db, task):
-    """Recheck the current record; manual compensation may resend historical CVEs."""
+    """Recheck the current record; record-only CVEs may still be compensated."""
     from .review import Review
     vuln=db.get(Vulnerability,task.vulnerability_id)
     review=db.scalar(select(Review).where(Review.vulnerability_id==task.vulnerability_id))
@@ -147,6 +150,15 @@ def _eligible_item(db, task):
 def _skip_ineligible(task):
     task.status="skipped"
     task.error="发送前复核失败：记录不存在、审核状态变化或等级不符合严重/高危"
+
+
+def _skip_already_delivered(db, task):
+    """Close an unsent queue task if this CVE was successfully delivered elsewhere."""
+    if not already_delivered(db,task.cve):
+        return False
+    task.status="skipped"
+    task.error="该 CVE 历史已成功推送，跳过重复推送"
+    return True
 
 
 def process_due():
@@ -174,6 +186,8 @@ def process_due():
                 candidates=[]
                 seen=set()
                 for task in tasks:
+                    if _skip_already_delivered(db,task):
+                        continue
                     item=_eligible_item(db,task)
                     if item is None:
                         _skip_ineligible(task)
@@ -217,13 +231,15 @@ def process_due():
             for idx,(_,part_entries) in enumerate(chunks,1):
                 if _stop.is_set():
                     return
-                # Re-read severity and review state immediately before each
+                # Re-read historical delivery, severity and review state before each
                 # group: AI formatting or earlier sends may have taken time.
                 claimed=[]
                 with Session(engine) as db:
                     for item in part_entries:
                         task=db.get(DelayedBulkPush,task_ids[id(item)])
                         if not task or task.status!="queued":
+                            continue
+                        if _skip_already_delivered(db,task):
                             continue
                         if _eligible_item(db,task) is None:
                             _skip_ineligible(task)
