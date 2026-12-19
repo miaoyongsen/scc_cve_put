@@ -9,7 +9,7 @@ from sqlalchemy import Integer, String, Text, DateTime, ForeignKey, select, func
 from sqlalchemy.orm import Mapped, mapped_column, Session
 
 from .core import Base, engine, auth, Vulnerability, log_run, serialize
-from .notifications import delivery_allowed, cve_delivery_guard, send_wecom_markdown, mark_wecom_delivered
+from .notifications import delivery_allowed, delivery_cve, recorded_without_delivery, cve_delivery_guard, send_wecom_markdown, mark_wecom_delivered
 
 log=logging.getLogger(__name__)
 router=APIRouter(prefix="/api/v1/vulnerabilities/bulk-push", dependencies=[Depends(auth)])
@@ -51,6 +51,12 @@ class BulkPushRequest(BaseModel):
 @router.post("")
 def schedule_bulk_push(body:BulkPushRequest):
     ids=list(dict.fromkeys(body.ids))
+    import os
+    from .push_config import current
+    cfg=current()
+    webhook=(cfg["wecom_webhook"] if cfg["wecom_enabled"] else "") or os.getenv("WECHAT_WEBHOOK_URL","").strip()
+    if not webhook:
+        raise HTTPException(422,"请先配置企业微信推送机器人")
     now=utcnow()
     due=now+DELAY
     scheduled=[]
@@ -87,9 +93,12 @@ def schedule_bulk_push(body:BulkPushRequest):
                 if not delivery_allowed(item,db):
                     skipped.append({"id":vid,"reason":"仅允许严重、高危"})
                     continue
-                code=str(item.get("cve") or "").strip().upper()
+                code=delivery_cve(item)
                 if not code:
                     skipped.append({"id":vid,"reason":"缺少 CVE 编号"})
+                    continue
+                if recorded_without_delivery(db,code):
+                    skipped.append({"id":vid,"reason":"该 CVE 已选择仅记录不推送"})
                     continue
                 if vid in queued_ids or code in queued_cves or code in seen_cves:
                     skipped.append({"id":vid,"reason":"该 CVE 已加入延时推送队列"})
@@ -148,6 +157,7 @@ def process_due():
                 allowed=bool(item and item.get("content_type") not in ("article","article_review")
                     and str(item.get("cve") or "").strip().upper()==task.cve
                     and delivery_allowed(item,db)
+                    and not recorded_without_delivery(db,task.cve)
                     and (not review or review.status=="approved"))
                 if not allowed:
                     task.status="skipped"
