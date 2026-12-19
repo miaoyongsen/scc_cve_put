@@ -59,7 +59,7 @@ async function bulkPushAfterHour(){
   const ids=[...new Set(checkedIds.value)]
   if(!ids.length || schedulingBulkPush.value)return
   if(ids.length>500){msg.warning('每次最多选中500组');return}
-  if(!confirm('确认将选中的 '+ids.length+' 组漏洞安排在1小时后通过企业微信推送？仅严重/高危、非“已记录·不推送”记录可发送；已推送过的记录若再次勾选将再次发送。'))return
+  if(!confirm('确认将选中的 '+ids.length+' 组漏洞安排在1小时后通过企业微信推送？仅严重/高危可发送；历史选择“已记录·不推送”的 CVE 本次也允许主动补推；同一 CVE 只发送一次。'))return
   schedulingBulkPush.value=true
   try{
     const result=(await axios.post('/api/v1/vulnerabilities/bulk-push',{ids},
@@ -69,7 +69,8 @@ async function bulkPushAfterHour(){
     await reloadDelayedPushStatus()
   }catch(e){
     const detail=e.response?.data?.detail
-    msg.error('延时批量推送设置失败：'+(typeof detail==='string'?detail:detail?.message||e.message))
+    const reasons=Array.isArray(detail?.skipped)?detail.skipped.slice(0,4).map(x=>'#'+x.id+'：'+x.reason).join('；'):''
+    msg.error('延时批量推送设置失败：'+(typeof detail==='string'?detail:detail?.message||e.message)+(reasons?'（'+reasons+'）':''))
   }finally{schedulingBulkPush.value=false}
 }
 const showManualCve=ref(false),manualCve=ref(''),manualCveResult=ref(null),manualSearching=ref(false),manualSending=ref(false),manualDownloading=ref(false)
