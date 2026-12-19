@@ -352,18 +352,21 @@ function renderMatchedKeywords(row){
     : h('span',{style:{color:'#999'}},'—')
 }
 function renderWecomStatus(row){
-  const isVulnerability=!['article','article_review'].includes(row.content_type)
-  const blocked=isVulnerability && !['严重','高危'].includes(row.severity)
-  // Never erase an actual historical delivery; an ineligible record with
-  // no confirmed delivery must plainly show 未推送.
-  const unsent=blocked && row.wecom_sent!==true
-  const status=row.wecom_sent===true?'已发送':(unsent || row.wecom_sent===false)?'未推送':'历史未记录'
-  const tooltip=row.wecom_sent===true
-    ? (row.wecom_sent_at?'企业微信发送时间：'+formatDate(row.wecom_sent_at):'已确认发送，但历史记录未保存具体时间')
-    : blocked?'等级未达到严重或高危，已禁止推送'
-    : row.wecom_sent===false?'尚无企业微信成功发送记录':'历史记录未保存发送状态'
+  const status=row.delivery_status || (row.wecom_sent===true?'已推送':'未推送')
+  const count=Number(row.group_count||1)
+  const sent=Number(row.group_sent_count??(row.wecom_sent===true?1:0))
+  const detail=count>1 ? '同一 CVE 已成功推送 '+sent+'/'+count+' 条来源记录。' : ''
+  const explain={
+    '已推送':'全部关联记录都已收到企业微信成功回执',
+    '部分已推送':'只有部分关联记录收到成功回执，不能视为整组已推送',
+    '等待推送':'已进入推送队列，尚未全部完成发送',
+    '未推送':'尚无成功推送记录'
+  }
+  const tooltip=detail+(explain[status]||status)+
+    (row.wecom_sent_at && status==='已推送'?'；最近成功时间：'+formatDate(row.wecom_sent_at):'')
+  const type=status==='已推送'?'success':status==='等待推送'?'info':status==='部分已推送'?'warning':'default'
   return h(NTooltip,{trigger:'hover',placement:'top'},{
-    trigger:()=>h(NTag,{size:'small',type:row.wecom_sent===true?'success':status==='未推送'?'warning':'default'},()=>status),
+    trigger:()=>h(NTag,{size:'small',type},()=>status),
     default:()=>tooltip
   })
 }
