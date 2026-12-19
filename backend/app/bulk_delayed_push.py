@@ -9,7 +9,7 @@ from sqlalchemy import Integer, String, Text, DateTime, ForeignKey, select, func
 from sqlalchemy.orm import Mapped, mapped_column, Session
 
 from .core import Base, engine, auth, Vulnerability, log_run, serialize
-from .notifications import delivery_allowed, delivery_cve, recorded_without_delivery, cve_delivery_guard, send_wecom_markdown, mark_wecom_delivered
+from .notifications import delivery_allowed, delivery_cve, cve_delivery_guard, send_wecom_markdown, mark_wecom_delivered
 
 log=logging.getLogger(__name__)
 router=APIRouter(prefix="/api/v1/vulnerabilities/bulk-push", dependencies=[Depends(auth)])
@@ -71,44 +71,49 @@ def schedule_bulk_push(body:BulkPushRequest):
             existing=db.scalars(select(DelayedBulkPush).where(
                 DelayedBulkPush.status.in_(("queued","sending"))
             )).all()
-            queued_ids={row.vulnerability_id for row in existing}
             queued_cves={row.cve for row in existing if row.cve}
             seen_cves=set()
             for vid in ids:
-                vuln=by_id.get(vid)
-                if not vuln:
+                chosen=by_id.get(vid)
+                if not chosen:
                     skipped.append({"id":vid,"reason":"记录不存在"})
                     continue
-                review=db.scalar(select(Review).where(Review.vulnerability_id==vid))
-                if review and review.status=="recorded":
-                    skipped.append({"id":vid,"reason":"已记录·不推送，禁止发送"})
-                    continue
-                if review and review.status not in ("approved",):
-                    skipped.append({"id":vid,"reason":"仍属于人工审核或待推送队列"})
-                    continue
-                item=serialize(vuln)
-                if item.get("content_type") in ("article","article_review"):
-                    skipped.append({"id":vid,"reason":"仅允许批量推送 CVE 漏洞情报"})
-                    continue
-                if not delivery_allowed(item,db):
-                    skipped.append({"id":vid,"reason":"仅允许严重、高危"})
-                    continue
-                code=delivery_cve(item)
+                code=delivery_cve(serialize(chosen))
                 if not code:
-                    skipped.append({"id":vid,"reason":"缺少 CVE 编号"})
+                    skipped.append({"id":vid,"reason":"缺少有效的 CVE 编号"})
                     continue
-                if recorded_without_delivery(db,code):
-                    skipped.append({"id":vid,"reason":"该 CVE 已选择仅记录不推送"})
+                if code in queued_cves or code in seen_cves:
+                    skipped.append({"id":vid,"reason":"同一 CVE 已加入延时推送队列"})
                     continue
-                if vid in queued_ids or code in queued_cves or code in seen_cves:
-                    skipped.append({"id":vid,"reason":"该 CVE 已加入延时推送队列"})
+                # Monitoring displays one representative row per CVE. Its
+                # severity/status may differ from eligible sibling records.
+                siblings=db.scalars(select(Vulnerability).where(
+                    func.upper(func.trim(Vulnerability.cve))==code
+                ).order_by(Vulnerability.id)).all()
+                candidates=sorted(siblings,key=lambda row:(row.id!=vid,row.id))
+                target=None
+                for vuln in candidates:
+                    review=db.scalar(select(Review).where(Review.vulnerability_id==vuln.id))
+                    # An explicit manual compensation overrides historical
+                    # 'recorded / do not push' decisions for this task only.
+                    # Keep pending/queued/rejected under review control.
+                    if review and review.status not in ("approved","recorded"):
+                        continue
+                    item=serialize(vuln)
+                    if item.get("content_type") in ("article","article_review"):
+                        continue
+                    if delivery_allowed(item,db):
+                        target=vuln
+                        break
+                if target is None:
+                    skipped.append({"id":vid,"reason":"该 CVE 无严重/高危且可补推的漏洞记录"})
                     continue
-                db.add(DelayedBulkPush(vulnerability_id=vid,cve=code,
+                db.add(DelayedBulkPush(vulnerability_id=target.id,cve=code,
                     status="queued",created_at=now,due_at=due))
                 scheduled.append(vid)
                 seen_cves.add(code)
             if not scheduled:
-                raise HTTPException(422,detail={"message":"没有符合条件的漏洞","skipped":skipped[:30]})
+                raise HTTPException(422,detail={"message":"没有符合条件的漏洞，请查看每条跳过原因","skipped":skipped[:30]})
             db.commit()
     _wake.set()
     return {"code":0,"data":{"scheduled":len(scheduled),"skipped":len(skipped),
@@ -157,8 +162,7 @@ def process_due():
                 allowed=bool(item and item.get("content_type") not in ("article","article_review")
                     and str(item.get("cve") or "").strip().upper()==task.cve
                     and delivery_allowed(item,db)
-                    and not recorded_without_delivery(db,task.cve)
-                    and (not review or review.status=="approved"))
+                    and (not review or review.status in ("approved","recorded")))
                 if not allowed:
                     task.status="skipped"
                     task.error="发送前复核失败：记录不存在、审核状态变化或等级不符合严重/高危"
