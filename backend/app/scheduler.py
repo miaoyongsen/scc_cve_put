@@ -107,6 +107,9 @@ async def lifespan(app):
     _archive_thread.start()
     start_monitor()
     start_waf_monitor()
+    # Manual delayed delivery runs independently of scheduled CVE collection.
+    from .bulk_delayed_push import start_worker as start_bulk_push_worker, stop_worker as stop_bulk_push_worker
+    start_bulk_push_worker()
     if os.getenv("AUTO_COLLECT","false").lower()=="true":
         _stop.clear()
         _changed.clear()
@@ -115,6 +118,7 @@ async def lifespan(app):
     try:
         yield
     finally:
+        stop_bulk_push_worker()
         stop_waf_monitor()
         stop_monitor()
         _stop.set()
