@@ -534,8 +534,8 @@ def list_vulnerabilities(page:int=1,size:int=20,severity:str="",source:str="",q:
                 item["group_sent_count"]=int(sent_count or 0)
                 pending=bool(v.cve and v.cve.upper() in pending_cves)
                 item["delivery_status"]=(
-                    "已推送" if item["group_sent_count"]==count
-                    else "等待推送" if pending
+                    "等待推送" if pending
+                    else "已推送" if item["group_sent_count"]==count
                     else "部分已推送" if item["group_sent_count"]>0
                     else "未推送"
                 )
@@ -558,7 +558,7 @@ def list_vulnerabilities(page:int=1,size:int=20,severity:str="",source:str="",q:
         for row in rows:
             item=serialize(row)
             pending=row.id in pending_ids or bool(row.cve and row.cve.upper() in manual_pending)
-            item["delivery_status"]="已推送" if row.wecom_sent is True else "等待推送" if pending else "未推送"
+            item["delivery_status"]="等待推送" if pending else "已推送" if row.wecom_sent is True else "未推送"
             output.append(item)
         return {"code":0,"data":{"list":output,"total":total,"page":page,"size":size},"message":"success"}
 
