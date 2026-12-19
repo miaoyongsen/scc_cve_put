@@ -484,16 +484,14 @@ def list_vulnerabilities(page:int=1,size:int=20,severity:str="",source:str="",q:
                 Vulnerability.id.label("vid"),
                 func.row_number().over(partition_by=group_key,order_by=(Vulnerability.first_seen.asc(),Vulnerability.id.asc())).label("rn"),
                 func.count().over(partition_by=group_key).label("group_count"),
-                func.max(case(
-                    (Vulnerability.wecom_sent.is_(True), 2),
-                    (Vulnerability.wecom_sent.is_(False), 1),
-                    else_=0
-                )).over(partition_by=group_key).label("group_send_state"),
+                func.sum(case(
+                    (Vulnerability.wecom_sent.is_(True), 1),else_=0
+                )).over(partition_by=group_key).label("group_sent_count"),
                 func.max(Vulnerability.wecom_sent_at).over(partition_by=group_key).label("group_sent_at")
             )
             # Apply search filters to the grouping result, keeping all matching sources.
             ranked=ranked.where(*stmt._where_criteria).subquery()
-            parents=select(Vulnerability,ranked.c.group_count,ranked.c.group_send_state,ranked.c.group_sent_at).join(ranked,Vulnerability.id==ranked.c.vid).where(ranked.c.rn==1)
+            parents=select(Vulnerability,ranked.c.group_count,ranked.c.group_sent_count,ranked.c.group_sent_at).join(ranked,Vulnerability.id==ranked.c.vid).where(ranked.c.rn==1)
             total=db.scalar(select(func.count()).select_from(parents.subquery()))
             records=db.execute(parents.order_by(ordering,Vulnerability.id.desc()).offset((page-1)*size).limit(size)).all()
             # Merge recorded matches across visible source records for each CVE.
@@ -513,19 +511,56 @@ def list_vulnerabilities(page:int=1,size:int=20,severity:str="",source:str="",q:
                     for keyword in json.loads(keywords_json or "[]"):
                         if keyword.casefold() not in {value.casefold() for value in matched}:
                             matched.append(keyword)
+            # The pending state belongs to the entire grouped CVE, but an actual
+            # delivery belongs to an individual source record. Never turn a partial
+            # delivery into an all-sent group.
+            from .bulk_delayed_push import DelayedBulkPush
+            from .manual_cve_push import ManualCVEQueue
+            group_cves={v.cve.upper() for v,_,_,_ in records if v.cve}
+            pending_cves=set()
+            if group_cves:
+                pending_cves.update(db.scalars(select(DelayedBulkPush.cve).where(
+                    DelayedBulkPush.cve.in_(group_cves),
+                    DelayedBulkPush.status.in_(("queued","sending")))).all())
+                pending_cves.update(db.scalars(select(ManualCVEQueue.cve).where(
+                    ManualCVEQueue.cve.in_(group_cves),
+                    ManualCVEQueue.status=="queued")).all())
             output=[]
-            for v,count,send_state,sent_at in records:
+            for v,count,sent_count,sent_at in records:
                 item=serialize(v)
                 if v.cve:
                     item["matched_keywords"]=group_matches.get(v.cve.upper(),item["matched_keywords"])
                 item["group_count"]=count
-                item["wecom_sent"]=True if send_state==2 else False if send_state==1 else None
-                item["wecom_sent_at"]=sent_at if send_state==2 else None
+                item["group_sent_count"]=int(sent_count or 0)
+                pending=bool(v.cve and v.cve.upper() in pending_cves)
+                item["delivery_status"]=(
+                    "已推送" if item["group_sent_count"]==count
+                    else "等待推送" if pending
+                    else "部分已推送" if item["group_sent_count"]>0
+                    else "未推送"
+                )
+                item["wecom_sent"]=item["group_sent_count"]==count
+                item["wecom_sent_at"]=sent_at if item["group_sent_count"]==count else None
                 output.append(item)
             return {"code":0,"data":{"list":output,"total":total,"page":page,"size":size},"message":"success"}
         total=db.scalar(select(func.count()).select_from(stmt.subquery()))
         rows=db.scalars(stmt.order_by(ordering,Vulnerability.id.desc()).offset((page-1)*size).limit(size)).all()
-        return {"code":0,"data":{"list":[serialize(x) for x in rows],"total":total,"page":page,"size":size},"message":"success"}
+        from .bulk_delayed_push import DelayedBulkPush
+        from .manual_cve_push import ManualCVEQueue
+        ids=[v.id for v in rows]
+        cves={v.cve.upper() for v in rows if v.cve}
+        pending_ids=set(db.scalars(select(DelayedBulkPush.vulnerability_id).where(
+            DelayedBulkPush.vulnerability_id.in_(ids),
+            DelayedBulkPush.status.in_(("queued","sending")))).all()) if ids else set()
+        manual_pending=set(db.scalars(select(ManualCVEQueue.cve).where(
+            ManualCVEQueue.cve.in_(cves),ManualCVEQueue.status=="queued")).all()) if cves else set()
+        output=[]
+        for row in rows:
+            item=serialize(row)
+            pending=row.id in pending_ids or bool(row.cve and row.cve.upper() in manual_pending)
+            item["delivery_status"]="已推送" if row.wecom_sent is True else "等待推送" if pending else "未推送"
+            output.append(item)
+        return {"code":0,"data":{"list":output,"total":total,"page":page,"size":size},"message":"success"}
 
 @app.get("/api/v1/vulnerabilities/{vuln_id}/related", dependencies=[Depends(auth)])
 def related_vulnerabilities(vuln_id:int):
