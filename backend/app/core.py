@@ -511,6 +511,27 @@ def list_vulnerabilities(page:int=1,size:int=20,severity:str="",source:str="",q:
                     for keyword in json.loads(keywords_json or "[]"):
                         if keyword.casefold() not in {value.casefold() for value in matched}:
                             matched.append(keyword)
+            # Group state must cover the SAME visible siblings as the expanded
+            # /related endpoint. The page's severity/source/search filters only
+            # select which CVE groups appear, not which sibling deliveries count.
+            # Example: an old 'unknown' source was successfully delivered while
+            # the currently filtered 'critical' source was not; show partial.
+            group_totals={}
+            for offset in range(0,len(cves),300):
+                chunk=cves[offset:offset+300]
+                grouped_counts=db.execute(
+                    select(
+                        func.upper(Vulnerability.cve),
+                        func.count(Vulnerability.id),
+                        func.sum(case((Vulnerability.wecom_sent.is_(True),1),else_=0)),
+                        func.max(Vulnerability.wecom_sent_at),
+                    ).where(
+                        func.upper(Vulnerability.cve).in_(chunk),
+                        ~Vulnerability.id.in_(hidden_ids),
+                    ).group_by(func.upper(Vulnerability.cve))
+                ).all()
+                for code,total,success_count,latest_sent in grouped_counts:
+                    group_totals[code]=(int(total),int(success_count or 0),latest_sent)
             # The pending state belongs to the entire grouped CVE, but an actual
             # delivery belongs to an individual source record. Never turn a partial
             # delivery into an all-sent group.
@@ -530,17 +551,22 @@ def list_vulnerabilities(page:int=1,size:int=20,severity:str="",source:str="",q:
                 item=serialize(v)
                 if v.cve:
                     item["matched_keywords"]=group_matches.get(v.cve.upper(),item["matched_keywords"])
-                item["group_count"]=count
-                item["group_sent_count"]=int(sent_count or 0)
+                # For CVEs include all visible source records, even if they
+                # don't match the current page's severity/source filters.
+                true_count,true_sent,true_last=group_totals.get(
+                    v.cve.upper(),(count,int(sent_count or 0),sent_at)
+                ) if v.cve else (count,int(sent_count or 0),sent_at)
+                item["group_count"]=true_count
+                item["group_sent_count"]=true_sent
                 pending=bool(v.cve and v.cve.upper() in pending_cves)
                 item["delivery_status"]=(
                     "等待推送" if pending
-                    else "已推送" if item["group_sent_count"]==count
+                    else "已推送" if item["group_sent_count"]==true_count
                     else "部分已推送" if item["group_sent_count"]>0
                     else "未推送"
                 )
-                item["wecom_sent"]=item["group_sent_count"]==count
-                item["wecom_sent_at"]=sent_at if item["group_sent_count"]==count else None
+                item["wecom_sent"]=item["group_sent_count"]==true_count
+                item["wecom_sent_at"]=true_last if item["group_sent_count"]==true_count else None
                 output.append(item)
             return {"code":0,"data":{"list":output,"total":total,"page":page,"size":size},"message":"success"}
         total=db.scalar(select(func.count()).select_from(stmt.subquery()))
