@@ -523,7 +523,7 @@ def list_vulnerabilities(page:int=1,size:int=20,severity:str="",source:str="",q:
                 func.sum(case(
                     (Vulnerability.wecom_sent.is_(True), 1),else_=0
                 )).over(partition_by=group_key).label("group_sent_count"),
-                func.max(Vulnerability.wecom_sent_at).over(partition_by=group_key).label("group_sent_at")
+                func.max(case((Vulnerability.wecom_sent.is_(True),Vulnerability.wecom_sent_at),else_=None)).over(partition_by=group_key).label("group_sent_at")
             )
             # Apply search filters to the grouping result, keeping all matching sources.
             ranked=ranked.where(*stmt._where_criteria).subquery()
@@ -551,7 +551,7 @@ def list_vulnerabilities(page:int=1,size:int=20,severity:str="",source:str="",q:
             # /related endpoint. The page's severity/source/search filters only
             # select which CVE groups appear, not which sibling deliveries count.
             # Example: an old 'unknown' source was successfully delivered while
-            # the currently filtered 'critical' source was not; show partial.
+            # the currently filtered 'critical' source was not; show sent.
             group_totals={}
             for offset in range(0,len(cves),300):
                 chunk=cves[offset:offset+300]
@@ -560,17 +560,17 @@ def list_vulnerabilities(page:int=1,size:int=20,severity:str="",source:str="",q:
                         func.upper(Vulnerability.cve),
                         func.count(Vulnerability.id),
                         func.sum(case((Vulnerability.wecom_sent.is_(True),1),else_=0)),
-                        func.max(Vulnerability.wecom_sent_at),
+                        func.max(case((Vulnerability.wecom_sent.is_(True),Vulnerability.wecom_sent_at),else_=None)),
                     ).where(
                         func.upper(Vulnerability.cve).in_(chunk),
+                        Vulnerability.content_type=="vulnerability",
                         ~Vulnerability.id.in_(hidden_ids),
                     ).group_by(func.upper(Vulnerability.cve))
                 ).all()
-                for code,total,success_count,latest_sent in grouped_counts:
-                    group_totals[code]=(int(total),int(success_count or 0),latest_sent)
-            # The pending state belongs to the entire grouped CVE, but an actual
-            # delivery belongs to an individual source record. Never turn a partial
-            # delivery into an all-sent group.
+                for code,sibling_total,success_count,latest_sent in grouped_counts:
+                    group_totals[code]=(int(sibling_total),int(success_count or 0),latest_sent)
+            # Queue membership is separate from confirmed delivery. The CVE group
+            # is sent if any visible source record has confirmed delivery.
             from .bulk_delayed_push import DelayedBulkPush
             from .manual_cve_push import ManualCVEQueue
             group_cves={v.cve.upper() for v,_,_,_ in records if v.cve}
@@ -595,14 +595,10 @@ def list_vulnerabilities(page:int=1,size:int=20,severity:str="",source:str="",q:
                 item["group_count"]=true_count
                 item["group_sent_count"]=true_sent
                 pending=bool(v.cve and v.cve.upper() in pending_cves)
-                item["delivery_status"]=(
-                    "等待推送" if pending
-                    else "已推送" if item["group_sent_count"]==true_count
-                    else "部分已推送" if item["group_sent_count"]>0
-                    else "未推送"
-                )
-                item["wecom_sent"]=item["group_sent_count"]==true_count
-                item["wecom_sent_at"]=true_last if item["group_sent_count"]==true_count else None
+                item["pending_push"]=pending
+                item["wecom_sent"]=true_sent>0
+                item["delivery_status"]="已推送" if item["wecom_sent"] else "未推送"
+                item["wecom_sent_at"]=true_last if item["wecom_sent"] else None
                 output.append(item)
             return {"code":0,"data":{"list":output,"total":total,"page":page,"size":size},"message":"success"}
         total=db.scalar(select(func.count()).select_from(stmt.subquery()))
@@ -620,7 +616,8 @@ def list_vulnerabilities(page:int=1,size:int=20,severity:str="",source:str="",q:
         for row in rows:
             item=serialize(row)
             pending=row.id in pending_ids or bool(row.cve and row.cve.upper() in manual_pending)
-            item["delivery_status"]="等待推送" if pending else "已推送" if row.wecom_sent is True else "未推送"
+            item["pending_push"]=pending
+            item["delivery_status"]="已推送" if row.wecom_sent is True else "未推送"
             output.append(item)
         return {"code":0,"data":{"list":output,"total":total,"page":page,"size":size},"message":"success"}
 
@@ -646,7 +643,8 @@ def related_vulnerabilities(vuln_id:int):
             raise HTTPException(404,"Not found")
         if not parent.cve:return {"code":0,"data":[],"message":"success"}
         rows=db.scalars(select(Vulnerability).where(
-            func.upper(Vulnerability.cve)==parent.cve.upper(),Vulnerability.id!=vuln_id,
+            func.upper(Vulnerability.cve)==parent.cve.upper(),
+            Vulnerability.content_type=="vulnerability",
             ~Vulnerability.id.in_(hidden_ids)
         ).order_by(Vulnerability.first_seen.asc(),Vulnerability.id.asc())).all()
         return {"code":0,"data":[serialize(v) for v in rows],"message":"success"}
