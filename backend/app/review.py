@@ -58,6 +58,90 @@ def pending_reviews():
         records=db.scalars(select(Review).join(Vulnerability,Review.vulnerability_id==Vulnerability.id).where(Review.status.in_(("pending","queued","rejected","recorded"))).order_by(Review.id.desc())).all()
         return {"code":0,"data":[{**serialize(db.get(Vulnerability,r.vulnerability_id)),"matched_keyword":r.matched_keyword,"review_status":r.status,"reviewed_at":r.reviewed_at} for r in records],"message":"success"}
 
+
+# Keep the original list endpoint for existing clients. The monitoring UI uses
+# bounded, server-side queries rather than loading all review/AI history.
+REVIEW_QUEUE_STATUSES=("pending","queued","recorded","rejected")
+
+
+def _review_counts(db):
+    rows=db.execute(select(Review.status,func.count(Review.id))
+        .join(Vulnerability,Review.vulnerability_id==Vulnerability.id)
+        .where(Review.status.in_(REVIEW_QUEUE_STATUSES),
+               Vulnerability.content_type=="vulnerability")
+        .group_by(Review.status)).all()
+    counts={status:0 for status in REVIEW_QUEUE_STATUSES}
+    counts.update(dict(rows))
+    return counts
+
+
+@router.get("/counts")
+def review_counts():
+    with Session(engine) as db:
+        return {"code":0,"data":_review_counts(db),"message":"success"}
+
+
+@router.get("/page")
+def review_page(page:int=1,size:int=20,status:str="pending",
+                ai_status:str="not_analyzed",severity:str="all",
+                ai_severity:str="all",q:str=""):
+    from .review_ai import ReviewAIResult
+    import json
+    page=max(page,1)
+    size=min(max(size,1),500)
+    if status not in (*REVIEW_QUEUE_STATUSES,"all"):
+        raise HTTPException(422,"Invalid review status")
+    if ai_status not in ("all","analyzed","not_analyzed"):
+        raise HTTPException(422,"Invalid AI status")
+    if severity not in ("all","未知","严重","高危","中危","低危"):
+        raise HTTPException(422,"Invalid severity")
+    if ai_severity not in ("all","严重","高危","中危","低危","无危害","无法判断"):
+        raise HTTPException(422,"Invalid AI severity")
+    filters=[Review.status.in_(REVIEW_QUEUE_STATUSES),
+             Vulnerability.content_type=="vulnerability"]
+    if status!="all":filters.append(Review.status==status)
+    if ai_status=="analyzed":filters.append(ReviewAIResult.id.is_not(None))
+    elif ai_status=="not_analyzed":filters.append(ReviewAIResult.id.is_(None))
+    if severity=="未知":
+        filters.append(or_(Vulnerability.severity.in_(("","未知")),Vulnerability.severity.is_(None)))
+    elif severity!="all":filters.append(Vulnerability.severity==severity)
+    if ai_severity!="all":filters.append(ReviewAIResult.severity==ai_severity)
+    if q.strip():
+        term=q.strip().lower()
+        filters.append(or_(*(func.lower(column).contains(term,autoescape=True) for column in (
+            Vulnerability.title,Vulnerability.cve,Review.matched_keyword,Vulnerability.source))))
+
+    def query(*columns):
+        return (select(*columns).select_from(Review)
+            .join(Vulnerability,Review.vulnerability_id==Vulnerability.id)
+            .outerjoin(ReviewAIResult,ReviewAIResult.vulnerability_id==Vulnerability.id)
+            .where(*filters))
+
+    with Session(engine) as db:
+        total=db.scalar(query(func.count(Review.id))) or 0
+        page=min(page,max(1,(total+size-1)//size))
+        # Only fields used by the queue, not raw descriptions or unrelated AI data.
+        rows=db.execute(query(
+            Vulnerability.id,Vulnerability.title,Vulnerability.cve,Vulnerability.severity,
+            Vulnerability.source,Vulnerability.first_seen,Vulnerability.matched_keywords,
+            Review.status,Review.matched_keyword,Review.reviewed_at,
+            ReviewAIResult.id.label("ai_id"),ReviewAIResult.severity.label("ai_grade"),
+            ReviewAIResult.evidence_url,ReviewAIResult.verification,ReviewAIResult.last_updated
+        ).order_by(Review.id.desc()).offset((page-1)*size).limit(size)).all()
+        items=[]
+        for row in rows:
+            items.append({"id":row.id,"title":row.title,"cve":row.cve,"severity":row.severity,
+                "from":row.source,"first_seen":row.first_seen,
+                "matched_keywords":json.loads(row.matched_keywords or "[]"),
+                "review_status":row.status,"matched_keyword":row.matched_keyword,
+                "reviewed_at":row.reviewed_at,
+                "ai_result":({"severity":row.ai_grade,"evidence_url":row.evidence_url,
+                    "verification":row.verification,"last_updated":row.last_updated or ""}
+                    if row.ai_id is not None else None)})
+        return {"code":0,"data":{"list":items,"total":total,"page":page,"size":size,
+            "counts":_review_counts(db)},"message":"success"}
+
+
 class PendingDeleteInput(BaseModel):
     ids: list[int] = Field(..., min_items=1, max_items=500)
 
