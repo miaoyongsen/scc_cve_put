@@ -25,6 +25,12 @@ def format_wecom(item):
     if not fields["url"] and isinstance(refs,list) and refs:fields["url"]=refs[0]
     # Convert literal \n (including double-escaped forms) into real line breaks.
     template=re.sub(r"(?:\\)+n", "\n", template)
+    if is_article and not fields["url"]:
+        # Do not generate a broken [查看原文](-) link for a confirmed URL-less article.
+        template=re.sub(r"(?:!)?\[([^\]\n]+)\]\(\s*\{url\}\s*\)", "未提供链接", template)
+        template=template.replace("{url}", "未提供链接")
+        if "{description}" not in template and fields["description"]:
+            template+="\n> **文章内容**：{description}"
     severity=dash(fields["severity"])
     if is_article:
         fields["cve"]=item.get("cve") or ""
@@ -124,6 +130,13 @@ def send_vulnerability(item, ai_enabled=None):
     c=current()
     is_article=item.get("content_type") in ("article","article_review")
     from .notifications import severity_allows_push
+    if is_article:
+        from sqlalchemy.orm import Session
+        from .core import engine
+        from .articles import article_delivery_allowed
+        with Session(engine) as db:
+            if not article_delivery_allowed(db,item):
+                return {}
     # Unconditional policy: config filters may narrow, but never widen, eligibility.
     if not is_article and not severity_allows_push(item):
         return {}

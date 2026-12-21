@@ -1,6 +1,6 @@
 """Per-collection notification digest, including deferred manual approvals."""
 from contextvars import ContextVar
-from datetime import datetime
+from datetime import datetime, timezone
 import os
 import time
 from .notifications import send_wecom_markdown
@@ -52,8 +52,9 @@ def build_digest_chunks(header, entries, lines):
     return chunks
 
 
-def begin_digest(include_pending_cves=True):
-    return _active_digest.set({"vulnerability":[],"article":[],"nvd_deadline":time.monotonic()+180,"include_pending_cves":include_pending_cves})
+def begin_digest(include_pending_cves=True,include_pending_articles=True):
+    return _active_digest.set({"vulnerability":[],"article":[],"nvd_deadline":time.monotonic()+180,"include_pending_cves":include_pending_cves,
+        "include_pending_articles":include_pending_articles,"started_at":datetime.now(timezone.utc)})
 
 def end_digest(token):
     _active_digest.reset(token)
@@ -142,6 +143,12 @@ def _flush_digest_locked():
     if digest is None:return {"notifications":0,"errors":[],"pushed":[]}
     if digest.get("include_pending_cves",True):
         add_approved_reviews_to_digest(digest)
+    if digest.get("include_pending_articles",True):
+        from .articles import pending_article_entries
+        confirmed=pending_article_entries(digest["started_at"])
+        confirmed_keys={item["key"] for item,_ in confirmed}
+        digest["article"]=confirmed+[(item,msg) for item,msg in digest["article"]
+            if item.get("key") not in confirmed_keys]
     config=current()
     # Match manual push behavior: DB-configured webhook first, then .env fallback.
     webhook=(config["wecom_webhook"] if config["wecom_enabled"] else "") or os.getenv("WECHAT_WEBHOOK_URL", "").strip()
@@ -156,9 +163,9 @@ def _flush_digest_locked():
         if kind=="article":
             from sqlalchemy.orm import Session
             from .core import engine
-            from .articles import article_delivered
+            from .articles import article_delivery_allowed
             with Session(engine) as db:
-                entries=[(item,msg) for item,msg in entries if not article_delivered(db,item.get("key"))]
+                entries=[(item,msg) for item,msg in entries if article_delivery_allowed(db,item,digest["started_at"])]
         if not entries:continue
         if not webhook:
             result["errors"].append(label+": 未启用或未配置企业微信机器人")
@@ -217,7 +224,7 @@ def _flush_digest_locked():
                 result["errors"].append(label+f"（第 {idx}/{len(chunks)} 组）: "+str(exc)[:300])
                 if kind=="article":
                     from .articles import record_article_error
-                    record_article_error([item for item,_ in part_entries],str(exc))
+                    record_article_error(part_entries,str(exc))
                 for item in part_entries:
                     log_run(item,"article" if kind=="article" else "direct","推送失败",str(exc)[:500])
     return result

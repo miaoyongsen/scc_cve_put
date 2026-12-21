@@ -320,7 +320,7 @@ def collect_configured_sources(progress=None, mode="all"):
     digest_token=None
     from .notification_digest import begin_digest,end_digest,flush_digest
     try:
-        digest_token=begin_digest(include_pending_cves=mode!="article")
+        digest_token=begin_digest(include_pending_cves=mode!="article",include_pending_articles=mode!="vulnerability")
         run_id=begin_run({"all":"统一采集（RSS + Python）","vulnerability":"漏洞情报定时采集","article":"安全文章定时采集"}.get(mode,"统一采集"))
         token=_active_run.set(run_id)
         summary={"sources":0,"items":0,"eligible":0,"notifications":0,
@@ -372,7 +372,7 @@ def collect_configured_sources(progress=None, mode="all"):
         article_delivery_errors=[e for e in delivery["errors"] if e.startswith("安全文章")]
         for source_detail in summary["details"]:
             for event in source_detail.get("events") or []:
-                if event.get("status")!="待合并推送":
+                if event.get("status") not in ("待合并推送","等待推送"):
                     continue
                 sent=any(p.get("key")==event.get("key") and p.get("content_type")=="article"
                          for p in delivery.get("pushed") or [])
@@ -391,6 +391,18 @@ def collect_configured_sources(progress=None, mode="all"):
                         d.setdefault("pushed",[]).append({"title":pushed["title"],"cve":pushed["cve"]})
                         d["notifications"]=d.get("notifications",0)+1
                         break
+                else:
+                    if pushed.get("content_type")=="article":
+                        detail=next((d for d in summary["details"] if d.get("name")=="已确认文章"),None)
+                        if detail is None:
+                            detail={"name":"已确认文章","adapter":"article","status":"done","items":0,
+                                "notifications":0,"pushed":[],"events":[]}
+                            summary["details"].append(detail)
+                        detail["notifications"]+=1
+                        detail["pushed"].append(pushed)
+                        detail["events"].append({"id":"confirmed-"+str(pushed.get("key")),"key":pushed.get("key"),"source":pushed.get("from"),
+                            "title":pushed.get("title"),"cve":pushed.get("cve") or "",
+                            "tier":"article","status":"推送成功","detail":"已确认文章合并推送成功"})
         if delivery["errors"]:
             summary["details"].append({"name":"企业微信合并推送","adapter":"notification","status":"error","error":"；".join(delivery["errors"]),"items":0})
         failed=sum(d.get("status")=="error" for d in summary["details"])

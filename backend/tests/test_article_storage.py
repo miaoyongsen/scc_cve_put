@@ -82,3 +82,112 @@ def test_article_only_digest_does_not_flush_cves(db_engine, monkeypatch):
         assert notification_digest.flush_digest()["notifications"]==0
     finally:
         notification_digest.end_digest(token)
+
+
+def test_missing_url_is_allowed_only_for_article():
+    from app.crawler import validate_item, run_script
+    import json
+    for missing in ({}, {"url": None}, {"url": ""}, {"url": "  "}):
+        item={"title":"No link",**missing}
+        assert validate_item(item,0,"article")["url"] == ""
+        with pytest.raises(ValueError):
+            validate_item(item,0,"vulnerability")
+    with pytest.raises(ValueError):
+        validate_item({"title":"Bad link","url":"javascript:alert(1)"},0,"article")
+    payload={"version":"1.0","items":[{"title":"Missing"}, {"title":"Normal","url":"https://example.com"}]}
+    code="print("+repr(json.dumps(payload))+")"
+    assert run_script(code,content_type="article")["count"]==2
+
+
+def test_url_less_crawler_records_pending_even_without_date(db_engine, monkeypatch):
+    import json
+    from app import crawler, legacy_notify
+    monkeypatch.setattr(crawler,"engine",db_engine)
+    monkeypatch.setattr(legacy_notify,"send_vulnerability",lambda *a,**kw: pytest.fail("unconfirmed article sent"))
+    with Session(db_engine) as db:
+        script=crawler.CrawlerScript(name="news",content_type="article",
+            code="print("+repr(json.dumps({"version":"1.0","items":[{"title":"Missing","description":"Original text"}]}))+")")
+        db.add(script)
+        db.commit()
+        script_id=script.id
+    rid=core.begin_run("测试")
+    token=core._active_run.set(rid)
+    try:
+        result=crawler._collect_script(script_id)["data"]
+        assert result["inserted"]==1
+        assert result["notifications"]==0
+        assert result["events"][0]["status"]=="文章待确认"
+        assert crawler._collect_script(script_id)["data"]["inserted"]==0
+    finally:
+        core._active_run.reset(token)
+    row=articles.list_articles(status="pending")["data"]["list"][0]
+    assert row["title"]=="Missing" and row["source"]=="news"
+    assert row["url"]=="" and row["description"]=="Original text"
+    assert row["confirmation_status"]=="pending"
+
+
+def test_confirmation_is_durable_and_only_next_article_digest_sends(db_engine,monkeypatch):
+    from app import push_config, legacy_notify
+    from fastapi import HTTPException
+    config={"wecom_enabled":True,"wecom_webhook":"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test",
+        "article_template":"## {title}\\n> **来源**：{source}\\n> [查看原文]({url})"}
+    monkeypatch.setattr(notification_digest,"current",lambda:config)
+    monkeypatch.setattr(push_config,"current",lambda:config)
+    sent=[]
+    monkeypatch.setattr(notification_digest,"send_wecom_markdown",lambda body,url=None: sent.append(body) or True)
+    item={"title":"Missing","description":"Original article","from":"source","references":[],"content_type":"article"}
+    key,created,delivered=articles.save_article(item)
+    assert created and not delivered
+    assert articles.save_article(item)==(key,False,False)
+    assert articles.save_article({**item,"from":"different source"})[1] is True
+    row=next(r for r in articles.list_articles(status="pending")["data"]["list"] if r["source"]=="source")
+    pending_id=row["id"]
+    assert legacy_notify.send_vulnerability({**item,"key":key})=={}
+    token=notification_digest.begin_digest(include_pending_cves=False)
+    try:
+        assert articles.confirm_article(pending_id)["data"]["confirmation_status"]=="queued"
+        assert articles.confirm_article(pending_id)["data"]["confirmation_status"]=="queued"
+        assert notification_digest.flush_digest()["notifications"]==0
+    finally:
+        notification_digest.end_digest(token)
+    token=notification_digest.begin_digest(include_pending_cves=False,include_pending_articles=False)
+    try:
+        assert notification_digest.flush_digest()["notifications"]==0
+    finally:
+        notification_digest.end_digest(token)
+    assert not sent
+    # Subsequent source refreshes cannot replace content that was manually approved.
+    assert articles.save_article({**item,"description":"Changed"})==(key,False,False)
+    # The approved article remains queued even if the source returns no items and delivery fails.
+    monkeypatch.setattr(notification_digest,"send_wecom_markdown",lambda *a,**kw:False)
+    token=notification_digest.begin_digest(include_pending_cves=False)
+    try:
+        assert notification_digest.flush_digest()["notifications"]==0
+    finally:
+        notification_digest.end_digest(token)
+    assert articles.list_articles(status="queued")["data"]["total"]==1
+    monkeypatch.setattr(notification_digest,"send_wecom_markdown",lambda body,url=None: sent.append(body) or True)
+    token=notification_digest.begin_digest(include_pending_cves=False)
+    try:
+        assert notification_digest.flush_digest()["notifications"]==1
+        assert notification_digest.flush_digest()["notifications"]==0
+    finally:
+        notification_digest.end_digest(token)
+    assert len(sent)==1 and "Original article" in sent[0] and "未提供链接" in sent[0] and "[查看原文](-)" not in sent[0]
+    assert articles.list_articles(status="sent")["data"]["total"]==1
+    assert articles.save_article(item)==(key,False,True)
+    assert articles.list_articles(status="queued")["data"]["total"]==0
+    assert articles.list_articles(status="pending")["data"]["total"]==1
+    with pytest.raises(HTTPException):
+        articles.confirm_article(pending_id)
+
+
+def test_confirmation_schema_upgrade_keeps_sent_articles_unchanged():
+    bind=create_engine("sqlite:///:memory:")
+    with bind.begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE security_articles (id INTEGER PRIMARY KEY,url TEXT,wecom_sent BOOLEAN)")
+        conn.exec_driver_sql("INSERT INTO security_articles VALUES (1,'',0),(2,'',1),(3,'https://example.org',0)")
+    articles.ensure_article_confirmation_columns(bind)
+    articles.ensure_article_confirmation_columns(bind)
+    with bind.connect() as conn:
+        assert conn.exec_driver_sql("SELECT confirmation_status FROM security_articles ORDER BY id").scalars().all()==["pending","",""]

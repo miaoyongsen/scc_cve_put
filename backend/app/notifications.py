@@ -195,7 +195,7 @@ def _balance_short_tail(parts, limit):
 
 def mark_wecom_delivered(items):
     """Persist confirmed WeCom deliveries; never infer success from dedup flags."""
-    from sqlalchemy import update
+    from sqlalchemy import update, case
     from sqlalchemy.orm import Session
     from datetime import datetime, timezone
     from .core import engine, Vulnerability, Article
@@ -207,7 +207,8 @@ def mark_wecom_delivered(items):
                 continue
             if item.get("content_type") in ("article","article_review"):
                 db.execute(update(Article).where(Article.key == key).values(
-                    wecom_sent=True,wecom_sent_at=sent_at,last_error=""))
+                    wecom_sent=True,wecom_sent_at=sent_at,last_error="",
+                    confirmation_status=case((Article.confirmation_status=="queued","confirmed"),else_=Article.confirmation_status)))
             else:
                 db.execute(update(Vulnerability).where(
                     Vulnerability.key == key,Vulnerability.content_type=="vulnerability"

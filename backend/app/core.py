@@ -121,6 +121,8 @@ class Article(Base):
     first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     last_error: Mapped[str] = mapped_column(Text, default="")
+    confirmation_status: Mapped[str] = mapped_column(String(20), default="", nullable=False)
+    confirmed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class RunRecord(Base):

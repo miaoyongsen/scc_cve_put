@@ -53,14 +53,17 @@ class ScriptInput(BaseModel):
 def dto(x):
     return {"id":x.id,"name":x.name,"code":x.code,"content_type":("article" if x.content_type=="article_review" else x.content_type),"ai_enabled":x.ai_enabled,"updated_at":x.updated_at}
 
-def validate_item(item,index):
+def validate_item(item,index,content_type="vulnerability"):
     if not isinstance(item,dict):raise ValueError(f"items[{index}] 必须为对象")
     title=item.get("title")
     url=item.get("url")
     if not isinstance(title,str) or not title.strip() or len(title)>500:
         raise ValueError(f"items[{index}].title 必须是非空字符串（最多500字）")
     from urllib.parse import urlparse
-    if not isinstance(url,str) or len(url)>2000 or urlparse(url).scheme not in ("https","http") or not urlparse(url).hostname:
+    article=content_type in ("article","article_review")
+    if article and (url is None or (isinstance(url,str) and not url.strip())):
+        url=""
+    elif not isinstance(url,str) or len(url)>2000 or urlparse(url).scheme not in ("https","http") or not urlparse(url).hostname:
         raise ValueError(f"items[{index}].url 必须是有效 HTTP(S) 地址")
     cve=(item.get("cve") or "").upper()
     if not isinstance(cve,str) or (cve and not CVE.fullmatch(cve)):
@@ -79,11 +82,11 @@ def validate_item(item,index):
     source=item.get("source")
     if source is not None and (not isinstance(source,str) or len(source.strip())>100):
         raise ValueError(f"items[{index}].source 必须为不超过100字的字符串")
-    result={**item,"cve":cve,"severity":severity}
+    result={**item,"url":url,"cve":cve,"severity":severity}
     if len(json.dumps(result,ensure_ascii=False))>30000:raise ValueError(f"items[{index}] 超出大小限制")
     return result
 
-def run_script(code, strict=True):
+def run_script(code, strict=True, content_type="vulnerability"):
     # Runs with the same OS permissions as the backend service; trusted admins only.
     command=[sys.executable,"-c",code]
     try:
@@ -104,7 +107,7 @@ def run_script(code, strict=True):
     if not isinstance(payload,dict) or payload.get("version")!="1.0" or not isinstance(payload.get("items"),list):
         raise HTTPException(422,"输出必须为 {version:'1.0',items:[...]}")
     if len(payload["items"])>500:raise HTTPException(422,"单次最多500条")
-    try:items=[validate_item(item,i) for i,item in enumerate(payload["items"])]
+    try:items=[validate_item(item,i,content_type) for i,item in enumerate(payload["items"])]
     except (ValueError,TypeError) as exc:raise HTTPException(422,str(exc))
     return {"items":items,"stderr":proc.stderr[-3000:],"count":len(items)}
 
@@ -161,7 +164,7 @@ def _collect_script(script_id:int):
         content_type=x.content_type
         ai_enabled=x.ai_enabled
     if content_type=="article_review":content_type="article"
-    result=run_script(code)
+    result=run_script(code,content_type=content_type)
     from .core import Vulnerability, log_run
     from .eligibility import evaluate
     from .review import Review, has_unknown_pending_review, resolve_unknown_reviews
@@ -211,9 +214,29 @@ def _collect_script(script_id:int):
                     "severity":item["severity"],"cve":item["cve"],
                     "disclosure":item.get("disclosure") or "",
                     "solutions":item.get("solutions") or "",
-                    "references":[item["url"]],"tags":item.get("tags") or [],
+                    "references":[item["url"]] if item["url"] else [],"tags":item.get("tags") or [],
                     "from":source,"reason":[],"content_type":content_type,
                     "matched_keywords":matching_keywords(item) if content_type=="vulnerability" else []}
+
+        # A missing link requires review even when the publication time is missing/old.
+        # Record it independently, never send directly, and keep its approval state on refresh.
+        if content_type in ("article","article_review") and not item["url"]:
+            from .articles import save_article, article_confirmation_status
+            article_key, created, delivered = save_article(normalized)
+            normalized["key"] = article_key
+            inserted += int(created)
+            approval = article_confirmation_status(article_key)
+            status = "重复跳过" if delivered else ("等待推送" if approval=="queued" else "文章待确认")
+            why = "无 URL，历史已推送" if delivered else (
+                "无 URL，已确认，等待下次文章合并推送" if approval=="queued" else "文章未提供 URL，等待确认推送")
+            if delivered:
+                duplicates.append({"title":item["title"],"cve":item["cve"],"reason":why})
+            update_raw_item(raw_id,outcome=status,reason=why)
+            log_run(normalized,"article",status,why,run_id=run_id)
+            events.append({"id":f"article-{script_id}-{item_index}","key":article_key,"source":source,"title":item["title"],
+                "cve":item.get("cve") or "","tier":"article","status":status,
+                "detail":why,"url":"","published_at":item.get("disclosure") or ""})
+            continue
 
         # Security articles must have a real publication timestamp within the
         # trailing 24 hours. Do not substitute collection time for publication time.
@@ -361,7 +384,7 @@ def collect_script(script_id:int):
     with Session(engine) as db:
         script=db.get(CrawlerScript,script_id)
         is_article=script is not None and script.content_type in ("article","article_review")
-    digest_token=begin_digest(include_pending_cves=not is_article)
+    digest_token=begin_digest(include_pending_cves=not is_article,include_pending_articles=is_article)
     try:
         result=_collect_script(script_id)
         delivery=flush_digest()
