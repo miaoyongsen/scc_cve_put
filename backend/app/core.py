@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 from pathlib import Path
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, String, Text, Boolean, DateTime, Integer, select, func, or_, event
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, Session
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, Session, with_loader_criteria
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./cve.db")
 engine = create_engine(
@@ -88,6 +88,40 @@ class Vulnerability(Base):
     content_type: Mapped[str] = mapped_column(String(30), default="vulnerability", nullable=False)
     first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+# Archived article rows in the legacy table are intentionally kept unchanged.
+# Apply the CVE-only scope centrally to ORM reads, updates and deletes.
+@event.listens_for(Session, "do_orm_execute")
+def _scope_cve_records(state):
+    if state.is_select or state.is_update or state.is_delete:
+        state.statement = state.statement.options(with_loader_criteria(
+            Vulnerability, lambda cls: cls.content_type == "vulnerability",
+            include_aliases=True,
+        ))
+
+
+class Article(Base):
+    """Independent article records; CVE/severity are source metadata only."""
+    __tablename__ = "security_articles"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(String(300), unique=True, index=True)
+    legacy_vulnerability_id: Mapped[Optional[int]] = mapped_column(Integer, unique=True, nullable=True)
+    title: Mapped[str] = mapped_column(String(500))
+    url: Mapped[str] = mapped_column(Text, default="", index=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    source: Mapped[str] = mapped_column(String(100), default="", index=True)
+    disclosure: Mapped[str] = mapped_column(Text, default="")
+    cve: Mapped[str] = mapped_column(String(40), default="")
+    severity: Mapped[str] = mapped_column(String(20), default="")
+    solutions: Mapped[str] = mapped_column(Text, default="")
+    references: Mapped[str] = mapped_column(Text, default="[]")
+    tags: Mapped[str] = mapped_column(Text, default="[]")
+    wecom_sent: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True, default=False)
+    wecom_sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    last_error: Mapped[str] = mapped_column(Text, default="")
+
 
 class RunRecord(Base):
     __tablename__="run_records"
@@ -467,7 +501,7 @@ def list_vulnerabilities(page:int=1,size:int=20,severity:str="",source:str="",q:
             (Review.status!="recorded") &
             ((Review.status!="approved") | (Vulnerability.wecom_sent.is_not(True)))
         )
-        stmt=select(Vulnerability).where(~Vulnerability.id.in_(hidden_ids))
+        stmt=select(Vulnerability).where(Vulnerability.content_type=="vulnerability", ~Vulnerability.id.in_(hidden_ids))
         if severity:
             levels=[v for v in severity.split(",") if v in ("严重","高危","中危","低危","未知")]
             if levels:stmt=stmt.where(Vulnerability.severity.in_(levels))
@@ -792,6 +826,9 @@ app.include_router(manual_cve_router)
 
 from .bulk_delayed_push import router as bulk_delayed_push_router
 app.include_router(bulk_delayed_push_router)
+
+from .articles import router as articles_router
+app.include_router(articles_router)
 
 from .crawler import router as crawler_router
 app.include_router(crawler_router)

@@ -198,14 +198,20 @@ def mark_wecom_delivered(items):
     from sqlalchemy import update
     from sqlalchemy.orm import Session
     from datetime import datetime, timezone
-    from .core import engine, Vulnerability
-    keys = {str(item.get("key") or "") for item in items if item.get("key")}
-    if not keys:
-        return
+    from .core import engine, Vulnerability, Article
     sent_at=datetime.now(timezone.utc)
     with Session(engine) as db:
-        for key in keys:
-            db.execute(update(Vulnerability).where(Vulnerability.key == key).values(wecom_sent=True,wecom_sent_at=sent_at))
+        for item in items:
+            key=str(item.get("key") or "")
+            if not key:
+                continue
+            if item.get("content_type") in ("article","article_review"):
+                db.execute(update(Article).where(Article.key == key).values(
+                    wecom_sent=True,wecom_sent_at=sent_at,last_error=""))
+            else:
+                db.execute(update(Vulnerability).where(
+                    Vulnerability.key == key,Vulnerability.content_type=="vulnerability"
+                ).values(wecom_sent=True,wecom_sent_at=sent_at))
         db.commit()
 
 

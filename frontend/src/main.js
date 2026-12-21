@@ -5,6 +5,7 @@ import { create, NConfigProvider, NMessageProvider } from 'naive-ui'
 import App from './App.vue'
 import Login from './views/Login.vue'
 import Vulnerabilities from './views/Vulnerabilities.vue'
+import ArticlePush from './views/ArticlePush.vue'
 import Sources from './views/Sources.vue'
 import PushSettings from './views/PushSettings.vue'
 import AISettings from './views/AISettings.vue'
@@ -28,6 +29,7 @@ const router = createRouter({history:createWebHistory(),routes:[
 {path:'/',redirect:'/dashboard'},
 {path:'/dashboard',component:Dashboard},
 {path:'/vulnerabilities',component:Vulnerabilities},
+{path:'/article-push',component:ArticlePush},
 {path:'/sources',component:Sources},
 {path:'/run-records',component:RunRecords},
 {path:'/push-settings',component:PushSettings},

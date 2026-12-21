@@ -199,6 +199,13 @@ def _collect_script(script_id:int):
             filtered+=1
             continue
         key=hashlib.sha256(("crawler:"+str(script_id)+":"+item["url"]).encode()).hexdigest()
+        if content_type=="vulnerability":
+            old_table=Vulnerability.__table__
+            with engine.connect() as conn:
+                historical=conn.scalar(select(old_table.c.id).where(
+                    old_table.c.key==key,old_table.c.content_type.in_(("article","article_review"))))
+            if historical is not None:
+                key=hashlib.sha256(("cve:"+key).encode()).hexdigest()
         from .eligibility import matching_keywords
         normalized={"key":key,"title":item["title"],"description":item.get("description") or "",
                     "severity":item["severity"],"cve":item["cve"],
@@ -243,6 +250,44 @@ def _collect_script(script_id:int):
                 events.append(event)
                 continue
 
+        if content_type in ("article","article_review"):
+            from .articles import save_article, record_article_error
+            article_key, created, delivered = save_article(normalized)
+            normalized["key"] = article_key
+            event["key"] = article_key
+            inserted += int(created)
+            if delivered:
+                duplicates.append({"title":item["title"],"cve":item["cve"],"reason":"文章 URL 已成功推送"})
+                update_raw_item(raw_id,outcome="重复",reason="文章 URL 已成功推送")
+                event["status"]="重复跳过"
+                event["detail"]="重复文章：文章 URL 已成功推送，本次不重复推送"
+                log_run(normalized,"article",event["status"],event["detail"],run_id=run_id)
+                events.append(event)
+                continue
+            try:
+                outcome=send_vulnerability(normalized,ai_enabled=False)
+                if outcome and outcome.get("queued"):
+                    event["status"]="待合并推送"
+                    event["detail"]="已进入安全文章合并推送队列，等待本次采集结束统一发送"
+                elif outcome and any(outcome.values()):
+                    notified+=1
+                    event["status"]="推送成功"
+                    event["detail"]="通知渠道已确认发送"
+                    pushed.append({"title":item["title"],"cve":item.get("cve") or ""})
+                else:
+                    event["status"]="推送未成功"
+                    event["detail"]="没有有效通知渠道，或通知渠道未确认发送"
+                    record_article_error([normalized], event["detail"])
+                log_run(normalized,"article",event["status"],event["detail"],run_id=run_id)
+            except Exception as exc:
+                event["status"]="推送失败"
+                event["detail"]=str(exc)[:1000]
+                log_run(normalized,"article",event["status"],event["detail"],run_id=run_id)
+                notification_errors.append(str(exc)[:160])
+                record_article_error([normalized], str(exc))
+            events.append(event)
+            continue
+
         with Session(engine) as db:
             url_fingerprint=hashlib.md5(item["url"].encode("utf-8")).hexdigest()
             old=next((record for record in db.scalars(select(CrawlerFinding).where(CrawlerFinding.script_id==script_id)).all() if hashlib.md5(record.url.encode("utf-8")).hexdigest()==url_fingerprint),None)
@@ -261,11 +306,6 @@ def _collect_script(script_id:int):
             notify=upsert(db,normalized,content_type=="vulnerability")
             if pending_upgrade:
                 notify=True
-            # Security articles have exactly one duplicate gate: same script + same URL
-            # (or its already-existing shared record). Duplicates are logged, never pushed.
-            article_duplicate=content_type in ("article","article_review") and (old is not None or existing_key is not None)
-            if article_duplicate:
-                notify=False
             vuln=db.scalar(select(Vulnerability).where(Vulnerability.key==key))
             review=db.scalar(select(Review).where(Review.vulnerability_id==vuln.id))
             if review and content_type=="vulnerability" and not (pending_upgrade and review.status=="pending" and review.matched_keyword=="等级未知"):
@@ -286,43 +326,6 @@ def _collect_script(script_id:int):
             secondary=queue_secondary_cves(normalized)
             review_count+=len(secondary)
             pending.extend({"title":x["title"],"cve":x["cve"]} for x in secondary)
-
-        if content_type in ("article","article_review"):
-            if article_duplicate:
-                update_raw_item(raw_id,outcome="重复",reason="相同脚本下 URL 已采集")
-                event["status"]="重复跳过"
-                event["detail"]="重复文章：相同脚本下 URL 已采集，本次不重复推送"
-                log_run(normalized,"article",event["status"],event["detail"],run_id=run_id)
-                events.append(event)
-                continue
-            if not notify:
-                update_raw_item(raw_id,outcome="未推送",reason="文章没有触发新增通知")
-                event["status"]="未推送"
-                event["detail"]="文章记录已存在且内容未触发新增通知"
-                log_run(normalized,"article",event["status"],event["detail"],run_id=run_id)
-                events.append(event)
-                continue
-            try:
-                outcome=send_vulnerability(normalized,ai_enabled=False)
-                if outcome and outcome.get("queued"):
-                    event["status"]="待合并推送"
-                    event["detail"]="已进入安全文章合并推送队列，等待本次采集结束统一发送"
-                elif outcome and any(outcome.values()):
-                    notified+=1
-                    event["status"]="推送成功"
-                    event["detail"]="通知渠道已确认发送"
-                    pushed.append({"title":item["title"],"cve":item.get("cve") or ""})
-                else:
-                    event["status"]="推送未成功"
-                    event["detail"]="没有有效通知渠道，或通知渠道未确认发送"
-                log_run(normalized,"article",event["status"],event["detail"],run_id=run_id)
-            except Exception as exc:
-                event["status"]="推送失败"
-                event["detail"]=str(exc)[:1000]
-                log_run(normalized,"article",event["status"],event["detail"],run_id=run_id)
-                notification_errors.append(str(exc)[:160])
-            events.append(event)
-            continue
 
         log_run(normalized,tier,"待推送" if notify else ("待审核" if tier=="review" else "未推送"),keyword or "",run_id=run_id)
         if notify:
@@ -355,7 +358,10 @@ def collect_script(script_id:int):
     from .notification_digest import begin_digest,end_digest,flush_digest
     run_id=begin_run("Python 爬虫")
     token=_active_run.set(run_id)
-    digest_token=begin_digest()
+    with Session(engine) as db:
+        script=db.get(CrawlerScript,script_id)
+        is_article=script is not None and script.content_type in ("article","article_review")
+    digest_token=begin_digest(include_pending_cves=not is_article)
     try:
         result=_collect_script(script_id)
         delivery=flush_digest()
@@ -406,7 +412,7 @@ def collect_all_scripts():
 @router.get("/findings")
 def list_findings():
     with Session(engine) as db:
-        rows=db.scalars(select(CrawlerFinding).order_by(CrawlerFinding.first_seen.asc(),CrawlerFinding.id.asc())).all()
+        rows=db.scalars(select(CrawlerFinding).join(CrawlerScript, CrawlerScript.id==CrawlerFinding.script_id).where(CrawlerScript.content_type=="vulnerability").order_by(CrawlerFinding.first_seen.asc(),CrawlerFinding.id.asc())).all()
         groups={}
         for row in rows:
             key=row.cve.upper() if row.cve else "ID-"+str(row.id)

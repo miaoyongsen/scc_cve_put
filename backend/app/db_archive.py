@@ -29,7 +29,7 @@ def stats():
     with engine.connect() as conn:
         runs=conn.execute(text("SELECT COUNT(*) FROM collection_runs")).scalar()
         records=conn.execute(text("SELECT COUNT(*) FROM run_records")).scalar()
-        vulns=conn.execute(text("SELECT COUNT(*) FROM vulnerabilities")).scalar()
+        vulns=conn.execute(text("SELECT COUNT(*) FROM vulnerabilities WHERE content_type='vulnerability'")).scalar()
     folder=_archive_dir()
     archives=sorted(folder.glob("logs_????-??.sqlite3")) if folder.exists() else []
     return {"database_bytes":path.stat().st_size if path.exists() else 0,

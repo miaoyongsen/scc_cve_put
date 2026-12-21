@@ -320,7 +320,7 @@ def collect_configured_sources(progress=None, mode="all"):
     digest_token=None
     from .notification_digest import begin_digest,end_digest,flush_digest
     try:
-        digest_token=begin_digest()
+        digest_token=begin_digest(include_pending_cves=mode!="article")
         run_id=begin_run({"all":"统一采集（RSS + Python）","vulnerability":"漏洞情报定时采集","article":"安全文章定时采集"}.get(mode,"统一采集"))
         token=_active_run.set(run_id)
         summary={"sources":0,"items":0,"eligible":0,"notifications":0,
@@ -369,12 +369,12 @@ def collect_configured_sources(progress=None, mode="all"):
         summary["notifications"]+=delivery["notifications"]
         summary["errors"].extend(delivery["errors"])
         # Resolve each queued article's final delivery state in the durable run summary.
-        article_delivery_errors=[e for e in delivery["errors"] if e.startswith("安全文章:")]
+        article_delivery_errors=[e for e in delivery["errors"] if e.startswith("安全文章")]
         for source_detail in summary["details"]:
             for event in source_detail.get("events") or []:
                 if event.get("status")!="待合并推送":
                     continue
-                sent=any(p.get("title")==event.get("title") and p.get("from")==event.get("source")
+                sent=any(p.get("key")==event.get("key") and p.get("content_type")=="article"
                          for p in delivery.get("pushed") or [])
                 if sent:
                     event["status"]="推送成功"
@@ -385,7 +385,9 @@ def collect_configured_sources(progress=None, mode="all"):
         if delivery["pushed"]:
             for pushed in delivery["pushed"]:
                 for d in summary["details"]:
-                    if d.get("name")==pushed.get("from"):
+                    matches_article = pushed.get("content_type")=="article" and any(
+                        e.get("key")==pushed.get("key") for e in d.get("events") or [])
+                    if matches_article or (pushed.get("content_type")!="article" and d.get("name")==pushed.get("from")):
                         d.setdefault("pushed",[]).append({"title":pushed["title"],"cve":pushed["cve"]})
                         d["notifications"]=d.get("notifications",0)+1
                         break

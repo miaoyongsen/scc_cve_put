@@ -20,7 +20,7 @@ def dashboard(days:int=Query(7,ge=1,le=90)):
     sources=defaultdict(lambda:dict(runs=0,failed=0,items=0,duplicates=0))
     recent=[]
     with Session(engine) as db:
-        totals["vulnerabilities"]=db.scalar(select(func.count()).select_from(Vulnerability)) or 0
+        totals["vulnerabilities"]=db.scalar(select(func.count()).select_from(Vulnerability).where(Vulnerability.content_type=="vulnerability")) or 0
         runs=db.scalars(select(CollectionRun).where(CollectionRun.started_at>=since).order_by(CollectionRun.id.desc())).all()
         for run in runs:
             try:s=json.loads(run.summary or "{}")

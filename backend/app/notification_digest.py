@@ -52,8 +52,8 @@ def build_digest_chunks(header, entries, lines):
     return chunks
 
 
-def begin_digest():
-    return _active_digest.set({"vulnerability":[],"article":[],"nvd_deadline":time.monotonic()+180})
+def begin_digest(include_pending_cves=True):
+    return _active_digest.set({"vulnerability":[],"article":[],"nvd_deadline":time.monotonic()+180,"include_pending_cves":include_pending_cves})
 
 def end_digest(token):
     _active_digest.reset(token)
@@ -72,6 +72,8 @@ def queue_message(item,message):
     if kind=="vulnerability" and item.get("cve"):
         if any(old.get("cve")==item["cve"] for old,_ in digest[kind]):
             return True
+    if kind=="article" and any(old.get("key")==item.get("key") for old,_ in digest[kind]):
+        return True
     digest[kind].append((dict(item),message))
     return True
 
@@ -138,7 +140,8 @@ def flush_digest():
 def _flush_digest_locked():
     digest=_active_digest.get()
     if digest is None:return {"notifications":0,"errors":[],"pushed":[]}
-    add_approved_reviews_to_digest(digest)
+    if digest.get("include_pending_cves",True):
+        add_approved_reviews_to_digest(digest)
     config=current()
     # Match manual push behavior: DB-configured webhook first, then .env fallback.
     webhook=(config["wecom_webhook"] if config["wecom_enabled"] else "") or os.getenv("WECHAT_WEBHOOK_URL", "").strip()
@@ -150,10 +153,19 @@ def _flush_digest_locked():
             # Last mandatory gate, immediately before building and sending WeCom payload.
             # Re-read persisted severities to reject stale or downgraded queue entries.
             entries=filter_delivered_entries(entries)
+        if kind=="article":
+            from sqlalchemy.orm import Session
+            from .core import engine
+            from .articles import article_delivered
+            with Session(engine) as db:
+                entries=[(item,msg) for item,msg in entries if not article_delivered(db,item.get("key"))]
         if not entries:continue
         if not webhook:
             result["errors"].append(label+": 未启用或未配置企业微信机器人")
             for item,_ in entries:log_run(item,"article" if kind=="article" else "direct","推送未成功","无有效企业微信渠道")
+            if kind=="article":
+                from .articles import record_article_error
+                record_article_error([item for item,_ in entries],"无有效企业微信渠道")
             continue
         header="## SCC CVE "+label+"汇总\n> **采集时间**："+datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")+"\n> **情报数量**："+str(len(entries))+" 条\n"
         # The upstream formatter has already expanded the user-configured
@@ -193,7 +205,7 @@ def _flush_digest_locked():
                 result["notifications"]+=len(part_entries)
                 result["pushed"].extend(
                     {"title":item.get("title"),"cve":item.get("cve"),
-                     "from":item.get("from") or item.get("source")}
+                     "from":item.get("from") or item.get("source"),"key":item.get("key"),"content_type":kind}
                     for item in part_entries
                 )
                 for item in part_entries:
@@ -203,6 +215,9 @@ def _flush_digest_locked():
                         resolve_unknown_reviews(item.get("cve"))
             except Exception as exc:
                 result["errors"].append(label+f"（第 {idx}/{len(chunks)} 组）: "+str(exc)[:300])
+                if kind=="article":
+                    from .articles import record_article_error
+                    record_article_error([item for item,_ in part_entries],str(exc))
                 for item in part_entries:
                     log_run(item,"article" if kind=="article" else "direct","推送失败",str(exc)[:500])
     return result

@@ -38,6 +38,7 @@ const route = useRoute()
 const groups = [
   { key: 'cve', label: 'CVE情报', children: [
     { label: '漏洞监控', path: '/vulnerabilities' },
+    { label: '文章推送', path: '/article-push' },
     { label: '运行记录', path: '/run-records' },
     { label: '情报来源配置', path: '/sources' },
     { label: 'CVE情报推送配置', path: '/push-settings' }

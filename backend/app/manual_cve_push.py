@@ -91,7 +91,7 @@ def _matching_raw_rows(db,cve):
         RawCollectionItem.cve,RawCollectionItem.title,
         RawCollectionItem.description,RawCollectionItem.payload)]
     candidates=db.scalars(select(RawCollectionItem).where(
-        or_(*terms)).order_by(
+        RawCollectionItem.content_type=="vulnerability",or_(*terms)).order_by(
         RawCollectionItem.run_id.asc(),RawCollectionItem.id.asc())).all()
     return [(row,cols) for row in candidates
             if (cols:=_raw_row_columns(row,cve))]

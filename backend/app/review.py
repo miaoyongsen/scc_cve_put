@@ -55,7 +55,7 @@ router=APIRouter(prefix="/api/v1/reviews",dependencies=[Depends(auth)])
 @router.get("")
 def pending_reviews():
     with Session(engine) as db:
-        records=db.scalars(select(Review).where(Review.status.in_(("pending","queued","rejected","recorded"))).order_by(Review.id.desc())).all()
+        records=db.scalars(select(Review).join(Vulnerability,Review.vulnerability_id==Vulnerability.id).where(Review.status.in_(("pending","queued","rejected","recorded"))).order_by(Review.id.desc())).all()
         return {"code":0,"data":[{**serialize(db.get(Vulnerability,r.vulnerability_id)),"matched_keyword":r.matched_keyword,"review_status":r.status,"reviewed_at":r.reviewed_at} for r in records],"message":"success"}
 
 class PendingDeleteInput(BaseModel):

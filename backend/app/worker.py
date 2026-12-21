@@ -34,6 +34,8 @@ def same_strings(a, b):
 
 def upsert(db: Session, item: dict, enable_cve_filter: bool):
     """Mirrors Go watchvuln.go upsert notification decision (not delivery)."""
+    if item.get("content_type") in ("article","article_review"):
+        raise ValueError("Article records must use the independent article store")
     key = item["key"]
     existing = db.scalar(select(Vulnerability).where(Vulnerability.key == key))
     cve = item.get("cve") or ""
