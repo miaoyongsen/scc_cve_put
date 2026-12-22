@@ -510,12 +510,15 @@ def _asset_filter_values(row, field):
 
 
 def _asset_filter_options(rows, rules):
-    options = {key: {} for key in ASSET_FILTER_FIELDS}
+    # Login names are searched by direct input; never enumerate all users
+    # or send their names to the client as filter options.
+    option_fields = {key: field for key, field in ASSET_FILTER_FIELDS.items() if key != "login_name"}
+    options = {key: {} for key in option_fields}
     for rule in rules:
         name = rule["name"]
         options["asset_type"].setdefault(name.casefold(), name)
     for row in rows:
-        for key, field in ASSET_FILTER_FIELDS.items():
+        for key, field in option_fields.items():
             for value in _asset_filter_values(row, field):
                 value = value.strip()
                 if value:

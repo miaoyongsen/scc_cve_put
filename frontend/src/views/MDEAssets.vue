@@ -19,7 +19,7 @@
       <div class="asset-filters">
         <div v-for="item in filterFields" :key="item.key" class="filter-field">
           <label>{{item.label}}</label>
-          <n-select v-if="filterOptions[item.key]?.length" v-model:value="filters[item.key]" :options="filterOptions[item.key]" filterable tag clearable :placeholder="'选择或输入'+item.label"/>
+          <n-select v-if="!item.inputOnly && filterOptions[item.key]?.length" v-model:value="filters[item.key]" :options="filterOptions[item.key]" filterable tag clearable :placeholder="'选择或输入'+item.label"/>
           <n-input v-else :value="filters[item.key]||''" @update:value="value=>filters[item.key]=value" clearable :placeholder="'输入'+item.label" @keyup.enter="search"/>
         </div>
         <div class="filter-field time-filter">
@@ -58,7 +58,7 @@ const loading=ref(false),refreshing=ref(false),error=ref('')
 const filterFields=[
   {key:'asset_type',label:'资产类型'},
   {key:'machine_group',label:'设备组'},
-  {key:'login_name',label:'登录账号'},
+  {key:'login_name',label:'登录账号',inputOnly:true},
   {key:'sensor_health_state',label:'传感器健康状态'}
 ]
 const emptyFilters=()=>Object.fromEntries(filterFields.map(item=>[item.key,null]))
@@ -98,7 +98,7 @@ const columns=[
 async function loadOptions(){
   try{
     const d=(await http.get('/assets/filter-options')).data.data
-    filterOptions.value=Object.fromEntries(filterFields.map(({key})=>[
+    filterOptions.value=Object.fromEntries(filterFields.filter(item=>!item.inputOnly).map(({key})=>[
       key,(d[key]||[]).map(value=>({label:value,value}))
     ]))
   }catch(e){msg.error('筛选选项加载失败：'+err(e))}

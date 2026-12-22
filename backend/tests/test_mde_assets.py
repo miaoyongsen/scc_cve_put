@@ -251,7 +251,7 @@ def test_asset_filters_use_local_values_and_combine_before_pagination(database, 
     opts = mde.get_asset_filter_options()["data"]
     assert set(opts["asset_type"]) == {"PC","服务器","未命中规则"}
     assert set(opts["machine_group"]) == {"SCCGD","SCCHK"}
-    assert set(opts["login_name"]) == {"Alice","Bob","Bobby"}
+    assert "login_name" not in opts
     assert set(opts["sensor_health_state"]) == {"Active","Inactive"}
     assert cached(sensor_health_state="active")["filtered_total"] == 3
     assert cached(login_name="bob")["filtered_total"] == 2
