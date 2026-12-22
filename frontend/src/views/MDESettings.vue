@@ -52,7 +52,7 @@
       <n-space align="center" style="margin-top:16px">
         <n-button type="primary" :loading="assetSaving" :disabled="assetLoading || !assetLoaded" @click="saveAssetQuery">保存资产梳理规则</n-button>
         <n-button @click="$router.push('/mde-assets')">前往资产梳理</n-button>
-        <n-text depth="3">保存规则后直接对本地缓存分类；只有更新缓存才执行 KQL。</n-text>
+        <n-text depth="3">保存规则时重新分类并写入本地缓存；只有更新缓存才执行 KQL。</n-text>
       </n-space>
     </n-form>
   </n-card>

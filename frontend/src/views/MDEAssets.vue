@@ -14,6 +14,7 @@
         <n-text>缓存更新时间（北京时间）：{{updatedAt || '尚未更新'}}</n-text>
       </n-space>
       <n-alert v-if="!configured && !loading" type="warning" style="margin-bottom:12px">请先在 MDE 系统配置中保存资产梳理 KQL。</n-alert>
+      <n-alert v-if="classificationPending" type="info" style="margin-bottom:12px">旧版本缓存尚未保存资产类型，请在 MDE 系统配置中保存一次资产梳理规则，无需重新拉取 MDE 数据。</n-alert>
       <n-alert v-if="error" type="error" style="margin-bottom:12px">{{error}}</n-alert>
       <n-space align="center" style="margin-bottom:14px">
         <n-input v-model:value="keyword" clearable placeholder="搜索设备名称、类型、组、IP、用户等" style="width:min(360px,65vw)" @keyup.enter="search"/>
@@ -41,7 +42,7 @@ const http=axios.create({baseURL:'/api/v1/mde',timeout:240000})
 http.interceptors.request.use(c=>{c.headers.Authorization='Bearer '+(localStorage.getItem('token')||'');return c})
 const msg=useMessage()
 const rows=ref([]),total=ref(0),filteredTotal=ref(0),page=ref(1),pageSize=ref(50)
-const updatedAt=ref(''),configured=ref(false),keyword=ref(''),activeKeyword=ref('')
+const updatedAt=ref(''),configured=ref(false),keyword=ref(''),activeKeyword=ref(''),classificationPending=ref(false)
 const loading=ref(false),refreshing=ref(false),error=ref('')
 const err=e=>typeof e.response?.data?.detail==='string'?e.response.data.detail:e.message
 let requestId=0
@@ -87,6 +88,7 @@ async function load(){
     page.value=d.page
     updatedAt.value=d.updated_at
     configured.value=d.configured
+    classificationPending.value=!!d.classification_pending
   }catch(e){if(id===requestId)error.value=err(e)}
   finally{if(id===requestId)loading.value=false}
 }

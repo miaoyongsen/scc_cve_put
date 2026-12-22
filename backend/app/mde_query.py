@@ -12,7 +12,7 @@ import httpx
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import Integer, String, Text
+from sqlalchemy import Integer, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column, Session
 
 from .core import Base, engine, auth
@@ -357,6 +357,7 @@ ASSET_FIELDS = (
     "MostLogin", "LeastLogin", "LatestLogin",
 )
 _asset_refresh_lock = Lock()
+_asset_write_lock = Lock()
 
 
 class AssetTypeRuleIn(BaseModel):
@@ -394,6 +395,19 @@ def _asset_type(device_name, compiled):
     return asset_type
 
 
+def _classify_asset_rows(rows, compiled):
+    for row in rows:
+        row["AssetType"] = _asset_type(row.get("DeviceName"), compiled)
+    return rows
+
+
+def _begin_asset_write(db):
+    # Serialize the read/modify/write of rule config plus cache across SQLite
+    # connections, without holding a database lock during the remote MDE call.
+    if engine.dialect.name == "sqlite":
+        db.execute(text("BEGIN IMMEDIATE"))
+
+
 @router.get("/asset-config")
 def get_asset_config():
     with Session(engine) as db:
@@ -412,9 +426,9 @@ def save_asset_config(body: AssetQueryConfigIn):
     rules = None if body.rules is None else [
         {"name": rule.name.strip(), "pattern": rule.pattern} for rule in body.rules
     ]
-    if rules is not None:
-        _compile_asset_rules(rules)
-    with Session(engine) as db:
+    compiled = _compile_asset_rules(rules) if rules is not None else None
+    with _asset_write_lock, Session(engine) as db:
+        _begin_asset_write(db)
         config = db.get(MDEAssetQueryConfig, 1)
         if config is None:
             config = MDEAssetQueryConfig(id=1)
@@ -426,6 +440,11 @@ def save_asset_config(body: AssetQueryConfigIn):
                 rule_config = MDEAssetTypeRules(id=1)
                 db.add(rule_config)
             rule_config.rules_json = json.dumps(rules, ensure_ascii=False)
+            cache = db.get(MDEAssetCache, 1)
+            if cache is not None:
+                rows = _classify_asset_rows(json.loads(cache.rows_json), compiled)
+                cache.rows_json = json.dumps(rows, ensure_ascii=False)
+                # Keep the MDE snapshot timestamp; classification does not retrieve data.
         else:
             rules = json.loads(rule_config.rules_json) if rule_config else []
         db.commit()
@@ -464,12 +483,12 @@ def list_assets(
         rows = json.loads(cache.rows_json) if cache else []
         updated_at = cache.updated_at if cache else None
         configured = bool(config and config.query)
-        rule_config = db.get(MDEAssetTypeRules, 1)
-        rules = json.loads(rule_config.rules_json) if rule_config else []
-    compiled = _compile_asset_rules(rules)
-    # Classify the cached data with current rules; edits never require a new MDE query.
-    for row in rows:
-        row["AssetType"] = _asset_type(row.get("DeviceName"), compiled)
+    # Old snapshots may predate persisted classifications. Never run regex on
+    # reads: the next explicit rule save or refresh will populate these fields.
+    classification_pending = any("AssetType" not in row for row in rows)
+    if classification_pending:
+        for row in rows:
+            row.setdefault("AssetType", "未分类")
     total = len(rows)
     needle = keyword.strip().casefold()
     if needle:
@@ -483,6 +502,7 @@ def list_assets(
         "rows": rows[start:start + page_size], "total": total,
         "filtered_total": filtered_total, "page": page, "page_size": page_size,
         "updated_at": updated_at, "configured": configured,
+        "classification_pending": classification_pending,
         "refreshing": _asset_refresh_lock.locked(),
     }}
 
@@ -500,7 +520,13 @@ def refresh_assets():
         rows = _asset_rows(_hunting_query(query))
         updated_at = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
         # Only replace the cache after the complete query and validation succeed.
-        with Session(engine) as db:
+        with _asset_write_lock, Session(engine) as db:
+            _begin_asset_write(db)
+            # Load the latest rules after the remote query returns, so a rule save
+            # during the MDE request cannot be overwritten by stale classifications.
+            rule_config = db.get(MDEAssetTypeRules, 1)
+            rules = json.loads(rule_config.rules_json) if rule_config else []
+            _classify_asset_rows(rows, _compile_asset_rules(rules))
             cache = db.get(MDEAssetCache, 1)
             if cache is None:
                 cache = MDEAssetCache(id=1)

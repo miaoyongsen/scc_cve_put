@@ -1,9 +1,11 @@
 """Asset cache updates are manual, atomic and independent of live hunting."""
 import os
+import json
 os.environ.setdefault("API_TOKEN", "test-only")
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 from app import core, mde_query as mde
 
 
@@ -123,3 +125,64 @@ def test_invalid_regex_preserves_saved_settings(database):
     assert mde.get_asset_config() == before
     mde.save_asset_config(mde.AssetQueryConfigIn(query="new query"))
     assert mde.get_asset_config()["data"]["rules"] == rules
+
+def test_classification_is_persisted_and_reads_never_match(database, monkeypatch):
+    mde.save_asset_config(mde.AssetQueryConfigIn(query="DeviceInfo", rules=[
+        {"name": "笔记本", "pattern": "^n"}
+    ]))
+    monkeypatch.setattr(mde, "_hunting_query", lambda _: result([
+        {"DeviceId": "a", "DeviceName": "n001"}
+    ]))
+    mde.refresh_assets()
+    before = cached()["updated_at"]
+    with Session(database) as db:
+        assert json.loads(db.get(mde.MDEAssetCache, 1).rows_json)[0]["AssetType"] == "笔记本"
+    mde.save_asset_config(mde.AssetQueryConfigIn(query="DeviceInfo", rules=[
+        {"name": "办公电脑", "pattern": "^n"}
+    ]))
+    with Session(database) as db:
+        assert json.loads(db.get(mde.MDEAssetCache, 1).rows_json)[0]["AssetType"] == "办公电脑"
+    def unexpected(*args):
+        pytest.fail("A cached read must never compile or match regex")
+    monkeypatch.setattr(mde, "_compile_asset_rules", unexpected)
+    monkeypatch.setattr(mde, "_asset_type", unexpected)
+    monkeypatch.setattr(mde, "_hunting_query", unexpected)
+    assert cached(keyword="办公电脑")["filtered_total"] == 1
+    assert cached(size=1)["rows"][0]["AssetType"] == "办公电脑"
+    assert cached()["updated_at"] == before
+
+
+def test_legacy_cache_is_classified_only_after_explicit_save(database, monkeypatch):
+    with Session(database) as db:
+        db.add(mde.MDEAssetCache(id=1, rows_json=json.dumps([
+            {"DeviceId": "a", "DeviceName": "d001"}
+        ]), updated_at="2026-12-22 12:00:00"))
+        db.commit()
+    def unexpected(*args):
+        pytest.fail("Unexpected remote query or classification during read")
+    monkeypatch.setattr(mde, "_hunting_query", unexpected)
+    with monkeypatch.context() as patch:
+        patch.setattr(mde, "_asset_type", unexpected)
+        old = cached()
+        assert old["classification_pending"] is True
+        assert old["rows"][0]["AssetType"] == "未分类"
+    mde.save_asset_config(mde.AssetQueryConfigIn(query="DeviceInfo", rules=[
+        {"name": "台式机", "pattern": "^d"}
+    ]))
+    assert cached()["classification_pending"] is False
+    assert cached()["rows"][0]["AssetType"] == "台式机"
+    assert cached()["updated_at"] == "2026-12-22 12:00:00"
+
+
+def test_refresh_uses_rules_saved_while_mde_is_running(database, monkeypatch):
+    mde.save_asset_config(mde.AssetQueryConfigIn(query="DeviceInfo", rules=[
+        {"name": "旧规则", "pattern": "^n"}
+    ]))
+    def run(query):
+        mde.save_asset_config(mde.AssetQueryConfigIn(query=query, rules=[
+            {"name": "新规则", "pattern": "^n"}
+        ]))
+        return result([{"DeviceId": "a", "DeviceName": "n001"}])
+    monkeypatch.setattr(mde, "_hunting_query", run)
+    mde.refresh_assets()
+    assert cached()["rows"][0]["AssetType"] == "新规则"
