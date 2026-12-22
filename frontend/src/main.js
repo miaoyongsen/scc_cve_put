@@ -19,6 +19,7 @@ import EmailSettings from './views/EmailSettings.vue'
 import MDESettings from './views/MDESettings.vue'
 import MDEHunting from './views/MDEHunting.vue'
 import MDECveLookup from './views/MDECveLookup.vue'
+import MDEAssets from './views/MDEAssets.vue'
 import ManagedVulnerabilities from './views/ManagedVulnerabilities.vue'
 import VulnerabilitySLA from './views/VulnerabilitySLA.vue'
 import AuditAssets from './views/AuditAssets.vue'
@@ -47,7 +48,9 @@ const router = createRouter({history:createWebHistory(),routes:[
 {path:'/mde-settings',component:MDESettings},
 {path:'/mde-hunting',component:MDEHunting},
 {path:'/mde-cve-lookup',component:MDECveLookup},
+{path:'/mde-assets',component:MDEAssets},
 {path:'/mail-templates',redirect:'/mail-tasks'}
 ]})
 router.beforeEach(to=>{if(to.path!='/login'&&!localStorage.getItem('token'))return '/login'})
 createApp(App).use(createPinia()).use(router).mount('#app')
+

@@ -28,6 +28,18 @@
       <n-alert v-if="feedback" :type="feedback.ok?'success':'error'" style="margin-top:14px">{{feedback.message}}</n-alert>
     </n-form>
   </n-card>
+  <n-card title="资产梳理 KQL" style="margin-top:16px">
+    <n-form label-placement="top">
+      <n-form-item label="全量资产查询语句">
+        <n-input v-model:value="assetQuery" type="textarea" :autosize="{minRows:8,maxRows:25}" placeholder="请输入资产梳理 KQL，输出约定的 15 个字段" :disabled="assetLoading"/>
+      </n-form-item>
+      <n-space align="center">
+        <n-button type="primary" :loading="assetSaving" :disabled="assetLoading || !assetLoaded" @click="saveAssetQuery">保存资产 KQL</n-button>
+        <n-button @click="$router.push('/mde-assets')">前往资产梳理</n-button>
+        <n-text depth="3">仅保存语句，点击资产梳理中的更新缓存才执行查询。</n-text>
+      </n-space>
+    </n-form>
+  </n-card>
   <n-card title="使用说明" style="margin-top:16px">
     <n-space vertical>
       <n-text>1. 在 Microsoft Entra ID 注册应用，获取 Tenant ID、Client ID。</n-text>
@@ -42,7 +54,7 @@
 <script setup>
 import {ref,computed,onMounted} from 'vue'
 import axios from 'axios'
-import {NAlert,NButton,NCard,NForm,NFormItemGi,NGrid,NInput,NSelect,NSpace,NTag,NText,useMessage} from 'naive-ui'
+import {NAlert,NButton,NCard,NForm,NFormItem,NFormItemGi,NGrid,NInput,NSelect,NSpace,NTag,NText,useMessage} from 'naive-ui'
 const msg=useMessage()
 const form=ref({tenant_id:'',client_id:'',client_secret:'',api_url:'https://graph.microsoft.com/v1.0/security/runHuntingQuery'})
 const apiOptions=[
@@ -81,7 +93,24 @@ async function test(){
   }catch(e){feedback.value={ok:false,message:err(e)}}
   finally{testing.value=false}
 }
-onMounted(load)
+const assetQuery=ref(''),assetSaving=ref(false),assetLoading=ref(false),assetLoaded=ref(false)
+async function loadAssetQuery(){
+  assetLoading.value=true
+  try{
+    assetQuery.value=(await http.get('/asset-config')).data.data.query
+    assetLoaded.value=true
+  }catch(e){msg.error(err(e))}
+  finally{assetLoading.value=false}
+}
+async function saveAssetQuery(){
+  assetSaving.value=true
+  try{
+    assetQuery.value=(await http.put('/asset-config',{query:assetQuery.value})).data.data.query
+    msg.success('资产 KQL 已保存，未执行查询')
+  }catch(e){msg.error(err(e))}
+  finally{assetSaving.value=false}
+}
+onMounted(()=>{load();loadAssetQuery()})
 </script>
 <style scoped>
 .page{box-sizing:border-box;margin:18px auto;padding:0 16px 32px;max-width:1150px;min-width:0}

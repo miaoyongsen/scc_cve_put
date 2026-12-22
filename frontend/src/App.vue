@@ -51,7 +51,8 @@ const groups = [
   { key: 'mde', label: 'MDE查询', children: [
     { label: 'MDE系统配置', path: '/mde-settings' },
     { label: 'MDE高级查询', path: '/mde-hunting' },
-    { label: 'MDE CVE查询', path: '/mde-cve-lookup' }
+    { label: 'MDE CVE查询', path: '/mde-cve-lookup' },
+    { label: '资产梳理', path: '/mde-assets' }
   ] },
   { key: 'msoc', label: 'MSOC推送', children: [
     { label: 'MSOC日志', path: '/msoc-logs' },
@@ -131,3 +132,4 @@ html,body,#app{margin:0;min-height:100%;width:100%}
   .workspace-bar{padding:0 12px}
 }
 </style>
+

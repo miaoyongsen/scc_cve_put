@@ -1,0 +1,113 @@
+<template>
+  <div class="page">
+    <n-space justify="space-between" align="center" style="margin-bottom:14px">
+      <h2>资产梳理</h2>
+      <n-space>
+        <n-button @click="$router.push('/mde-settings')">MDE 系统配置</n-button>
+        <n-button type="primary" :loading="refreshing" :disabled="loading || !configured" @click="refresh">更新缓存</n-button>
+      </n-space>
+    </n-space>
+    <n-card>
+      <n-space align="center" :wrap="true" style="margin-bottom:12px">
+        <n-statistic label="资产总数" :value="total"/>
+        <n-statistic label="匹配数量" :value="filteredTotal"/>
+        <n-text>缓存更新时间（北京时间）：{{updatedAt || '尚未更新'}}</n-text>
+      </n-space>
+      <n-alert v-if="!configured && !loading" type="warning" style="margin-bottom:12px">请先在 MDE 系统配置中保存资产梳理 KQL。</n-alert>
+      <n-alert v-if="error" type="error" style="margin-bottom:12px">{{error}}</n-alert>
+      <n-space align="center" style="margin-bottom:14px">
+        <n-input v-model:value="keyword" clearable placeholder="搜索设备名称、组、IP、用户等" style="width:min(360px,65vw)" @keyup.enter="search"/>
+        <n-button :loading="loading" @click="search">查询</n-button>
+        <n-button @click="reset">重置</n-button>
+        <n-text depth="3">查询仅使用本地缓存</n-text>
+      </n-space>
+      <n-data-table :columns="columns" :data="rows" :loading="loading" :pagination="false" :scroll-x="2650" :max-height="650" striped size="small" :row-key="r=>r.DeviceId">
+        <template #empty>
+          <n-empty :description="updatedAt ? '没有匹配的资产' : '尚无资产缓存，请点击更新缓存'"/>
+        </template>
+      </n-data-table>
+      <n-space justify="end" style="margin-top:16px">
+        <n-pagination :page="page" :page-size="pageSize" :item-count="filteredTotal" show-size-picker :page-sizes="[20,50,100,200,500]" :disabled="loading" @update:page="changePage" @update:page-size="changeSize"/>
+      </n-space>
+    </n-card>
+  </div>
+</template>
+<script setup>
+import { ref, h, onMounted } from 'vue'
+import axios from 'axios'
+import { NAlert, NButton, NCard, NDataTable, NEmpty, NInput, NPagination, NSpace, NStatistic, NTag, NText, useMessage } from 'naive-ui'
+
+const http=axios.create({baseURL:'/api/v1/mde',timeout:240000})
+http.interceptors.request.use(c=>{c.headers.Authorization='Bearer '+(localStorage.getItem('token')||'');return c})
+const msg=useMessage()
+const rows=ref([]),total=ref(0),filteredTotal=ref(0),page=ref(1),pageSize=ref(50)
+const updatedAt=ref(''),configured=ref(false),keyword=ref(''),activeKeyword=ref('')
+const loading=ref(false),refreshing=ref(false),error=ref('')
+const err=e=>typeof e.response?.data?.detail==='string'?e.response.data.detail:e.message
+let requestId=0
+
+function field(value){
+  if(value==null||value==='')return '—'
+  if(typeof value==='string' && value.startsWith('[')){
+    try{const data=JSON.parse(value);if(Array.isArray(data))value=data}catch{}
+  }
+  if(Array.isArray(value))return value.length?value.join('、'):'—'
+  if(typeof value==='object')return JSON.stringify(value)
+  return String(value)
+}
+const plain=(title,key,width=160)=>({title,key,width,ellipsis:{tooltip:true},render:r=>field(r[key])})
+const columns=[
+  plain('设备名称','DeviceName',195),
+  plain('设备ID','DeviceId',200),
+  plain('设备组','MachineGroup',145),
+  plain('设备标签','DeviceManualTags',165),
+  plain('本地IP','IPAddresses',150),
+  plain('公网IP','PublicIP',150),
+  plain('登录账号','LoginName',165),
+  plain('用户姓名','AccountDisplayName',155),
+  plain('所属部门','Department',165),
+  {title:'传感器健康状态',key:'SensorHealthState',width:155,render:r=>h(NTag,{size:'small',type:String(r.SensorHealthState).toLowerCase()==='active'?'success':'default'},()=>field(r.SensorHealthState))},
+  plain('最近上报时间','LastSeen',190),
+  plain('操作系统','OSPlatform',155),
+  plain('最频繁登录账号','MostLogin',220),
+  plain('最少登录账号','LeastLogin',220),
+  plain('最近登录账号','LatestLogin',220)
+]
+async function load(){
+  const id=++requestId
+  loading.value=true
+  error.value=''
+  try{
+    const d=(await http.get('/assets',{params:{page:page.value,page_size:pageSize.value,keyword:activeKeyword.value}})).data.data
+    if(id!==requestId)return
+    rows.value=d.rows
+    total.value=d.total
+    filteredTotal.value=d.filtered_total
+    page.value=d.page
+    updatedAt.value=d.updated_at
+    configured.value=d.configured
+  }catch(e){if(id===requestId)error.value=err(e)}
+  finally{if(id===requestId)loading.value=false}
+}
+function search(){activeKeyword.value=keyword.value;page.value=1;load()}
+function reset(){keyword.value='';search()}
+function changePage(value){page.value=value;load()}
+function changeSize(value){pageSize.value=value;page.value=1;load()}
+async function refresh(){
+  if(refreshing.value||!configured.value)return
+  refreshing.value=true
+  error.value=''
+  try{
+    const d=(await http.post('/assets/refresh')).data.data
+    page.value=1
+    await load()
+    msg.success('资产缓存已更新，共 '+d.total+' 台')
+  }catch(e){error.value=err(e)+'；上次成功的缓存不会被覆盖。'}
+  finally{refreshing.value=false}
+}
+onMounted(load)
+</script>
+<style scoped>
+.page{box-sizing:border-box;max-width:100%;padding:18px 16px 32px;min-width:0}
+h2{margin:0}
+</style>

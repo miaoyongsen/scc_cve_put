@@ -1,12 +1,15 @@
 """Microsoft Defender XDR Advanced Hunting via Microsoft Graph (application identity)."""
+import json
 import logging
 import os
 import re
+from datetime import datetime, timedelta, timezone
+from threading import Lock
 from pathlib import Path
 
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, Session
@@ -41,6 +44,19 @@ class MDEConfig(Base):
     client_id: Mapped[str]=mapped_column(String(80),default="")
     encrypted_secret: Mapped[str]=mapped_column(Text,default="")
     api_url: Mapped[str]=mapped_column(String(250),default=GRAPH_URL)
+
+
+class MDEAssetQueryConfig(Base):
+    __tablename__="mde_asset_query_config"
+    id: Mapped[int]=mapped_column(Integer,primary_key=True)
+    query: Mapped[str]=mapped_column(Text,default="")
+
+
+class MDEAssetCache(Base):
+    __tablename__="mde_asset_cache"
+    id: Mapped[int]=mapped_column(Integer,primary_key=True)
+    rows_json: Mapped[str]=mapped_column(Text,default="[]")
+    updated_at: Mapped[str]=mapped_column(String(32),default="")
 
 
 Base.metadata.create_all(engine)
@@ -175,8 +191,10 @@ def _hunting_query(query):
         raise HTTPException(502,"无法连接 Microsoft Graph API")
     except ValueError:
         raise HTTPException(502,"MDE 返回的 JSON 无效")
-    schema=payload.get("schema") or payload.get("Schema") or []
-    rows=payload.get("results") or payload.get("Results") or []
+    if not isinstance(payload, dict):
+        raise HTTPException(502,"MDE 返回结果缺少 schema/results")
+    schema=payload.get("schema", payload.get("Schema"))
+    rows=payload.get("results", payload.get("Results"))
     if not isinstance(schema,list) or not isinstance(rows,list):
         raise HTTPException(502,"MDE 返回结果缺少 schema/results")
     # Preserve full result set; the UI paginates locally.
@@ -320,3 +338,114 @@ VulnerableDevices
         "status":"affected" if total else "not_detected",
         "notice":"数据来自 MDE 当前漏洞管理评估；查询为0不代表资产绝对安全。仅统计当前 SensorHealthState 为 Active 的设备；同一设备的多条受影响软件和版本已合并。最后上线时间为北京时间。"
     }}
+
+
+
+# Asset inventory is a manually refreshed snapshot, separate from live CVE hunting.
+ASSET_FIELDS = (
+    "DeviceName", "DeviceId", "MachineGroup", "DeviceManualTags",
+    "IPAddresses", "PublicIP", "LoginName", "AccountDisplayName",
+    "Department", "SensorHealthState", "LastSeen", "OSPlatform",
+    "MostLogin", "LeastLogin", "LatestLogin",
+)
+_asset_refresh_lock = Lock()
+
+
+class AssetQueryConfigIn(BaseModel):
+    query: str = Field(default="", max_length=20000)
+
+
+@router.get("/asset-config")
+def get_asset_config():
+    with Session(engine) as db:
+        config = db.get(MDEAssetQueryConfig, 1)
+        return {"code": 0, "data": {"query": config.query if config else ""}}
+
+
+@router.put("/asset-config")
+def save_asset_config(body: AssetQueryConfigIn):
+    # Saving KQL never executes it or invalidates a successful snapshot.
+    query = body.query.strip()
+    with Session(engine) as db:
+        config = db.get(MDEAssetQueryConfig, 1)
+        if config is None:
+            config = MDEAssetQueryConfig(id=1)
+            db.add(config)
+        config.query = query
+        db.commit()
+    return {"code": 0, "data": {"query": query}}
+
+
+def _asset_rows(result):
+    schema = result["schema"]
+    names = {
+        col.get("name") or col.get("Name")
+        for col in schema if isinstance(col, dict)
+    }
+    missing = [field for field in ASSET_FIELDS if field not in names]
+    if missing:
+        raise HTTPException(502, "资产查询结果缺少字段：" + "、".join(missing))
+    by_id = {}
+    for row in result["rows"]:
+        if not isinstance(row, dict) or not isinstance(row.get("DeviceId"), str) or not row["DeviceId"].strip():
+            raise HTTPException(502, "资产查询结果包含无效 DeviceId")
+        # Ignore extra KQL columns; always expose the agreed 15 fields.
+        device_id = row["DeviceId"].casefold()
+        by_id[device_id] = {field: row.get(field) for field in ASSET_FIELDS}
+    return sorted(by_id.values(), key=lambda row: (str(row["DeviceName"] or "").casefold(), row["DeviceId"]))
+
+
+@router.get("/assets")
+def list_assets(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=500),
+    keyword: str = Query("", max_length=300),
+):
+    # Reads and searches only the persisted snapshot. No MDE credentials or API calls.
+    with Session(engine) as db:
+        cache = db.get(MDEAssetCache, 1)
+        config = db.get(MDEAssetQueryConfig, 1)
+        rows = json.loads(cache.rows_json) if cache else []
+        updated_at = cache.updated_at if cache else None
+        configured = bool(config and config.query)
+    total = len(rows)
+    needle = keyword.strip().casefold()
+    if needle:
+        rows = [row for row in rows if any(
+            needle in str(value).casefold() for value in row.values() if value is not None
+        )]
+    filtered_total = len(rows)
+    page = min(page, max(1, (filtered_total + page_size - 1) // page_size))
+    start = (page - 1) * page_size
+    return {"code": 0, "data": {
+        "rows": rows[start:start + page_size], "total": total,
+        "filtered_total": filtered_total, "page": page, "page_size": page_size,
+        "updated_at": updated_at, "configured": configured,
+        "refreshing": _asset_refresh_lock.locked(),
+    }}
+
+
+@router.post("/assets/refresh")
+def refresh_assets():
+    if not _asset_refresh_lock.acquire(blocking=False):
+        raise HTTPException(409, "资产缓存正在更新，请稍后再试")
+    try:
+        with Session(engine) as db:
+            config = db.get(MDEAssetQueryConfig, 1)
+            query = config.query if config else ""
+        if not query:
+            raise HTTPException(422, "请先在 MDE 系统配置中保存资产梳理 KQL")
+        rows = _asset_rows(_hunting_query(query))
+        updated_at = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
+        # Only replace the cache after the complete query and validation succeed.
+        with Session(engine) as db:
+            cache = db.get(MDEAssetCache, 1)
+            if cache is None:
+                cache = MDEAssetCache(id=1)
+                db.add(cache)
+            cache.rows_json = json.dumps(rows, ensure_ascii=False)
+            cache.updated_at = updated_at
+            db.commit()
+        return {"code": 0, "data": {"total": len(rows), "updated_at": updated_at}}
+    finally:
+        _asset_refresh_lock.release()
