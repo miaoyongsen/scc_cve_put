@@ -4,6 +4,8 @@ import logging
 import os
 import re
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
+from urllib.parse import quote
 from threading import Lock
 from pathlib import Path
 from typing import Annotated, Optional
@@ -11,6 +13,11 @@ from typing import Annotated, Optional
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
+from openpyxl import Workbook
+from openpyxl.cell import WriteOnlyCell
+from openpyxl.styles import Font, PatternFill
+from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, Field
 from sqlalchemy import Integer, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column, Session
@@ -569,17 +576,9 @@ def _asset_matches_filters(row, filters, start, end):
     return True
 
 
-@router.get("/assets")
-def list_assets(
-    page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=500),
-    keyword: str = Query("", max_length=300),
-    asset_type: Annotated[str, Query(max_length=512)] = "",
-    machine_group: Annotated[str, Query(max_length=512)] = "",
-    login_name: Annotated[str, Query(max_length=512)] = "",
-    sensor_health_state: Annotated[str, Query(max_length=512)] = "",
-    last_seen_start: Annotated[str, Query(max_length=64)] = "",
-    last_seen_end: Annotated[str, Query(max_length=64)] = "",
+def _filtered_asset_snapshot(
+    keyword="", asset_type="", machine_group="", login_name="",
+    sensor_health_state="", last_seen_start="", last_seen_end="",
 ):
     # Reads and searches only the persisted snapshot. No MDE credentials or API calls.
     with Session(engine) as db:
@@ -613,6 +612,25 @@ def list_assets(
         rows = [row for row in rows if any(
             needle in str(value).casefold() for value in row.values() if value is not None
         )]
+    return rows, total, updated_at, configured, classification_pending
+
+
+@router.get("/assets")
+def list_assets(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=500),
+    keyword: str = Query("", max_length=300),
+    asset_type: Annotated[str, Query(max_length=512)] = "",
+    machine_group: Annotated[str, Query(max_length=512)] = "",
+    login_name: Annotated[str, Query(max_length=512)] = "",
+    sensor_health_state: Annotated[str, Query(max_length=512)] = "",
+    last_seen_start: Annotated[str, Query(max_length=64)] = "",
+    last_seen_end: Annotated[str, Query(max_length=64)] = "",
+):
+    rows, total, updated_at, configured, classification_pending = _filtered_asset_snapshot(
+        keyword, asset_type, machine_group, login_name, sensor_health_state,
+        last_seen_start, last_seen_end,
+    )
     filtered_total = len(rows)
     page = min(page, max(1, (filtered_total + page_size - 1) // page_size))
     start = (page - 1) * page_size
@@ -623,6 +641,87 @@ def list_assets(
         "classification_pending": classification_pending,
         "refreshing": _asset_refresh_lock.locked(),
     }}
+
+
+# Same column order and labels as the asset inventory table.
+ASSET_EXPORT_COLUMNS = (
+    ("DeviceName", "设备名称", 32),
+    ("AssetType", "资产类型", 20),
+    ("DeviceId", "设备ID", 46),
+    ("MachineGroup", "设备组", 20),
+    ("DeviceManualTags", "设备标签", 28),
+    ("IPAddresses", "本地IP", 22),
+    ("PublicIP", "公网IP", 22),
+    ("LoginName", "登录账号", 28),
+    ("AccountDisplayName", "用户姓名", 25),
+    ("Department", "所属部门", 25),
+    ("SensorHealthState", "传感器健康状态", 22),
+    ("LastSeen", "最近上报时间", 24),
+    ("OSPlatform", "操作系统", 24),
+    ("MostLogin", "最频繁登录账号", 35),
+    ("LeastLogin", "最少登录账号", 35),
+    ("LatestLogin", "最近登录账号", 42),
+)
+_EXCEL_CONTROL_CHARS = dict.fromkeys([*range(0, 9), 11, 12, *range(14, 32)])
+
+
+def _asset_excel_cell(sheet, value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, dict):
+        value = json.dumps(value, ensure_ascii=False)
+    else:
+        value = "、".join(_asset_match_values(value))
+    # Explicitly store all values as text, including strings beginning with
+    # "=" or "+", preserving IDs/IPs and preventing spreadsheet formula injection.
+    cell = WriteOnlyCell(sheet, value=value.translate(_EXCEL_CONTROL_CHARS))
+    cell.data_type = "s"
+    return cell
+
+
+@router.get("/assets/export")
+def export_assets(
+    keyword: Annotated[str, Query(max_length=300)] = "",
+    asset_type: Annotated[str, Query(max_length=512)] = "",
+    machine_group: Annotated[str, Query(max_length=512)] = "",
+    login_name: Annotated[str, Query(max_length=512)] = "",
+    sensor_health_state: Annotated[str, Query(max_length=512)] = "",
+    last_seen_start: Annotated[str, Query(max_length=64)] = "",
+    last_seen_end: Annotated[str, Query(max_length=64)] = "",
+):
+    # Export all matching rows, not only the current page. Use the very same
+    # filter and snapshot logic as the list endpoint; no live MDE or RE work.
+    rows, _, _, _, _ = _filtered_asset_snapshot(
+        keyword, asset_type, machine_group, login_name, sensor_health_state,
+        last_seen_start, last_seen_end,
+    )
+    book = Workbook(write_only=True)
+    sheet = book.create_sheet("资产梳理")
+    sheet.freeze_panes = "A2"
+    sheet.auto_filter.ref = f"A1:P{len(rows) + 1}"
+    for index, (_, _, width) in enumerate(ASSET_EXPORT_COLUMNS, 1):
+        sheet.column_dimensions[get_column_letter(index)].width = width
+    headers = []
+    for _, title, _ in ASSET_EXPORT_COLUMNS:
+        cell = WriteOnlyCell(sheet, value=title)
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="385475")
+        headers.append(cell)
+    sheet.append(headers)
+    for row in rows:
+        sheet.append([_asset_excel_cell(sheet, row.get(key)) for key, _, _ in ASSET_EXPORT_COLUMNS])
+    buf = BytesIO()
+    book.save(buf)
+    timestamp = datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d_%H%M%S")
+    filename = quote(f"资产梳理_{timestamp}.xlsx")
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f"attachment; filename=mde_assets_{timestamp}.xlsx; filename*=UTF-8''{filename}",
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.post("/assets/refresh")

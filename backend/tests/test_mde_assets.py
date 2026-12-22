@@ -1,6 +1,8 @@
 """Asset cache updates are manual, atomic and independent of live hunting."""
 import os
 import json
+from io import BytesIO
+from openpyxl import load_workbook
 os.environ.setdefault("API_TOKEN", "test-only")
 import pytest
 from fastapi import HTTPException
@@ -266,3 +268,45 @@ def test_asset_filters_use_local_values_and_combine_before_pagination(database, 
     with pytest.raises(HTTPException) as exc:
         cached(last_seen_start="2026-12-23 00:00:00", last_seen_end="2026-12-22 00:00:00")
     assert exc.value.status_code == 422
+
+def test_export_all_filtered_rows_and_excel_text_safety(database, monkeypatch):
+    mde.save_asset_config(mde.AssetQueryConfigIn(query="DeviceInfo", rules=[
+        {"name":"PC","field":"DeviceName","pattern":"^d"}
+    ]))
+    records = [
+        {"DeviceId":str(i).zfill(5),"DeviceName":f"d{i:04d}","MachineGroup":"SCCGD",
+         "LoginName":["Bob","Alice"],"SensorHealthState":"Active","LastSeen":"2026-12-22 10:00:00",
+         "DeviceManualTags":["CN-Ali","jumpserver"],"AccountDisplayName":"=1+1",
+         "Department":"含控制字符\x01"}
+        for i in range(501)
+    ]
+    records += [{"DeviceId":"excluded","DeviceName":"d9999","MachineGroup":"SCCHK"}]
+    monkeypatch.setattr(mde, "_hunting_query", lambda _: result(records))
+    mde.refresh_assets()
+    def unexpected(*args):
+        pytest.fail("Export must not execute KQL or RE")
+    monkeypatch.setattr(mde, "_hunting_query", unexpected)
+    monkeypatch.setattr(mde, "_compile_asset_rules", unexpected)
+    monkeypatch.setattr(mde, "_asset_type", unexpected)
+    filters = dict(keyword="d", asset_type="PC", machine_group="SCCGD",
+        login_name="Bob", sensor_health_state="Active",
+        last_seen_start="2026-12-22 09:00:00", last_seen_end="2026-12-22 11:00:00")
+    assert cached(size=20, **filters)["filtered_total"] == 501
+    response = mde.export_assets(**filters)
+    assert response.media_type == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    assert ".xlsx" in response.headers["content-disposition"]
+    book = load_workbook(BytesIO(response.body))
+    sheet = book["资产梳理"]
+    assert [cell.value for cell in sheet[1]] == [title for _, title, _ in mde.ASSET_EXPORT_COLUMNS]
+    assert sheet.max_row == 502
+    assert sheet.max_column == 16
+    assert sheet.freeze_panes == "A2"
+    assert sheet["C2"].value == "00000"
+    assert sheet["E2"].value == "CN-Ali、jumpserver"
+    assert sheet["I2"].value == "=1+1" and sheet["I2"].data_type == "s"
+    assert sheet["J2"].value == "含控制字符"
+    assert sheet["C502"].value == "00500"
+    book.close()
+    empty = load_workbook(BytesIO(mde.export_assets(machine_group="none").body))
+    assert empty.active.max_row == 1
+    empty.close()

@@ -31,6 +31,7 @@
         <n-input v-model:value="keyword" clearable placeholder="搜索设备名称、类型、组、IP、用户等" style="width:min(360px,65vw)" @keyup.enter="search"/>
         <n-button :loading="loading" @click="search">查询</n-button>
         <n-button @click="reset">重置</n-button>
+        <n-button :loading="exporting" :disabled="loading || refreshing || !updatedAt || !!error" @click="exportFile">导出 Excel</n-button>
         <n-text depth="3">查询仅使用本地缓存</n-text>
       </n-space>
       <n-data-table :columns="columns" :data="rows" :loading="loading" :pagination="false" :scroll-x="2810" :max-height="650" striped size="small" :row-key="r=>r.DeviceId">
@@ -54,7 +55,7 @@ http.interceptors.request.use(c=>{c.headers.Authorization='Bearer '+(localStorag
 const msg=useMessage()
 const rows=ref([]),total=ref(0),filteredTotal=ref(0),page=ref(1),pageSize=ref(50)
 const updatedAt=ref(''),configured=ref(false),keyword=ref(''),activeKeyword=ref(''),classificationPending=ref(false)
-const loading=ref(false),refreshing=ref(false),error=ref('')
+const loading=ref(false),refreshing=ref(false),exporting=ref(false),error=ref('')
 const filterFields=[
   {key:'asset_type',label:'资产类型'},
   {key:'machine_group',label:'设备组'},
@@ -137,6 +138,33 @@ function reset(){
 }
 function changePage(value){page.value=value;load()}
 function changeSize(value){pageSize.value=value;page.value=1;load()}
+async function exportFile(){
+  if(exporting.value||loading.value||refreshing.value)return
+  exporting.value=true
+  try{
+    const r=await http.get('/assets/export',{
+      params:{keyword:activeKeyword.value,...activeFilters.value},
+      responseType:'blob'
+    })
+    const encoded=r.headers['content-disposition']?.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+    const filename=encoded?decodeURIComponent(encoded):'资产梳理.xlsx'
+    const url=URL.createObjectURL(r.data)
+    const a=document.createElement('a')
+    a.href=url
+    a.download=filename
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(()=>URL.revokeObjectURL(url),1500)
+    msg.success('Excel 导出完成')
+  }catch(e){
+    let message=err(e)
+    if(e.response?.data instanceof Blob){
+      try{const data=JSON.parse(await e.response.data.text());if(typeof data.detail==='string')message=data.detail}catch{}
+    }
+    msg.error('导出失败：'+message)
+  }finally{exporting.value=false}
+}
 async function refresh(){
   if(refreshing.value||!configured.value)return
   refreshing.value=true
