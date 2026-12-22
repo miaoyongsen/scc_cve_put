@@ -363,6 +363,7 @@ _asset_write_lock = Lock()
 class AssetTypeRuleIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     pattern: str = Field(min_length=1, max_length=512)
+    field: str = Field(default="DeviceName", max_length=64)
 
 
 class AssetQueryConfigIn(BaseModel):
@@ -375,30 +376,52 @@ def _compile_asset_rules(rules):
     for index, rule in enumerate(rules, start=1):
         name = rule["name"].strip()
         pattern = rule["pattern"]
+        field = rule.get("field", "DeviceName")
+        if field not in ASSET_FIELDS:
+            raise HTTPException(422, f"第 {index} 条资产类型规则的匹配字段无效")
         if not name or not pattern.strip():
             raise HTTPException(422, f"第 {index} 条资产类型规则的名称和正则表达式不能为空")
         try:
-            compiled.append((name, re.compile(pattern, re.IGNORECASE)))
+            compiled.append((name, field, re.compile(pattern, re.IGNORECASE)))
         except (re.error, OverflowError, RecursionError) as exc:
             raise HTTPException(422, f"第 {index} 条资产类型规则的正则表达式无效：{exc}")
     return compiled
 
 
-def _asset_type(device_name, compiled):
-    if not device_name:
-        return "未分类"
+def _asset_match_values(value):
+    if isinstance(value, str) and value.lstrip().startswith("["):
+        try:
+            parsed = json.loads(value)
+            if isinstance(parsed, list):
+                value = parsed
+        except ValueError:
+            pass
+    if isinstance(value, list):
+        # MDE tags and user information may be arrays or JSON-encoded arrays.
+        return [str(item) for item in value if item is not None and str(item) != ""]
+    return [] if value is None or value == "" else [str(value)]
+
+
+def _asset_type(row, compiled):
     asset_type = "未分类"
-    for name, pattern in compiled:
-        if pattern.search(str(device_name)):
-            # Later matching rules deliberately override earlier matches.
+    for name, field, pattern in compiled:
+        if any(pattern.search(value) for value in _asset_match_values(row.get(field))):
+            # Later matching rules deliberately override earlier matches,
+            # including matches against different fields.
             asset_type = name
     return asset_type
 
 
 def _classify_asset_rows(rows, compiled):
     for row in rows:
-        row["AssetType"] = _asset_type(row.get("DeviceName"), compiled)
+        row["AssetType"] = _asset_type(row, compiled)
     return rows
+
+
+def _saved_asset_rules(rule_config):
+    rules = json.loads(rule_config.rules_json) if rule_config else []
+    # Previously saved rules matched DeviceName implicitly.
+    return [{**rule, "field": rule.get("field", "DeviceName")} for rule in rules]
 
 
 def _begin_asset_write(db):
@@ -415,7 +438,7 @@ def get_asset_config():
         rule_config = db.get(MDEAssetTypeRules, 1)
         return {"code": 0, "data": {
             "query": config.query if config else "",
-            "rules": json.loads(rule_config.rules_json) if rule_config else [],
+            "rules": _saved_asset_rules(rule_config),
         }}
 
 
@@ -424,7 +447,7 @@ def save_asset_config(body: AssetQueryConfigIn):
     # Saving KQL/rules never executes it or invalidates a successful snapshot.
     query = body.query.strip()
     rules = None if body.rules is None else [
-        {"name": rule.name.strip(), "pattern": rule.pattern} for rule in body.rules
+        {"name": rule.name.strip(), "pattern": rule.pattern, "field": rule.field} for rule in body.rules
     ]
     compiled = _compile_asset_rules(rules) if rules is not None else None
     with _asset_write_lock, Session(engine) as db:
@@ -446,7 +469,7 @@ def save_asset_config(body: AssetQueryConfigIn):
                 cache.rows_json = json.dumps(rows, ensure_ascii=False)
                 # Keep the MDE snapshot timestamp; classification does not retrieve data.
         else:
-            rules = json.loads(rule_config.rules_json) if rule_config else []
+            rules = _saved_asset_rules(rule_config)
         db.commit()
     return {"code": 0, "data": {"query": query, "rules": rules}}
 
@@ -525,7 +548,7 @@ def refresh_assets():
             # Load the latest rules after the remote query returns, so a rule save
             # during the MDE request cannot be overwritten by stale classifications.
             rule_config = db.get(MDEAssetTypeRules, 1)
-            rules = json.loads(rule_config.rules_json) if rule_config else []
+            rules = _saved_asset_rules(rule_config)
             _classify_asset_rows(rows, _compile_asset_rules(rules))
             cache = db.get(MDEAssetCache, 1)
             if cache is None:

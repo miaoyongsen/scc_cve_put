@@ -110,7 +110,7 @@ def test_asset_rules_last_match_wins_and_reclassifies_cached_rows(database, monk
     mde.save_asset_config(mde.AssetQueryConfigIn(query="DeviceInfo", rules=list(reversed(rules))))
     assert cached(keyword="PC")["filtered_total"] == 2
     assert calls == ["DeviceInfo"]
-    assert mde.get_asset_config()["data"]["rules"] == list(reversed(rules))
+    assert mde.get_asset_config()["data"]["rules"] == [{**rule, "field": "DeviceName"} for rule in reversed(rules)]
     mde.save_asset_config(mde.AssetQueryConfigIn(query="DeviceInfo", rules=[]))
     assert cached(keyword="未分类")["filtered_total"] == 3
 
@@ -124,7 +124,7 @@ def test_invalid_regex_preserves_saved_settings(database):
     assert exc.value.status_code == 422
     assert mde.get_asset_config() == before
     mde.save_asset_config(mde.AssetQueryConfigIn(query="new query"))
-    assert mde.get_asset_config()["data"]["rules"] == rules
+    assert mde.get_asset_config()["data"]["rules"] == [{**rule, "field": "DeviceName"} for rule in rules]
 
 def test_classification_is_persisted_and_reads_never_match(database, monkeypatch):
     mde.save_asset_config(mde.AssetQueryConfigIn(query="DeviceInfo", rules=[
@@ -186,3 +186,46 @@ def test_refresh_uses_rules_saved_while_mde_is_running(database, monkeypatch):
     monkeypatch.setattr(mde, "_hunting_query", run)
     mde.refresh_assets()
     assert cached()["rows"][0]["AssetType"] == "新规则"
+
+def test_selected_columns_match_and_last_rule_wins(database, monkeypatch):
+    rules = [
+        {"name": "笔记本", "field": "DeviceName", "pattern": "^n"},
+        {"name": "香港", "field": "MachineGroup", "pattern": "^SCCHK$"},
+        {"name": "云资产", "field": "DeviceManualTags", "pattern": "^CN-Ali$"},
+    ]
+    mde.save_asset_config(mde.AssetQueryConfigIn(query="DeviceInfo", rules=rules))
+    calls = []
+    def run(query):
+        calls.append(query)
+        return result([
+            {"DeviceId": "1", "DeviceName": "n001", "MachineGroup": "scchk", "DeviceManualTags": '["CN-Ali","jumpserver"]'},
+            {"DeviceId": "2", "DeviceName": "n002", "MachineGroup": "SCCHK"},
+            {"DeviceId": "3", "DeviceName": "n003", "MachineGroup": "SCCGD"},
+            {"DeviceId": "4", "DeviceName": "d004", "DeviceManualTags": ["CN-Ali"]},
+            {"DeviceId": "5", "DeviceName": "CN-Ali"},
+        ])
+    monkeypatch.setattr(mde, "_hunting_query", run)
+    mde.refresh_assets()
+    assert {r["DeviceId"]:r["AssetType"] for r in cached()["rows"]} == {
+        "1":"云资产", "2":"香港", "3":"笔记本", "4":"云资产", "5":"未分类"}
+    assert mde.get_asset_config()["data"]["rules"] == rules
+    mde.save_asset_config(mde.AssetQueryConfigIn(query="DeviceInfo", rules=list(reversed(rules))))
+    assert cached(keyword="笔记本")["filtered_total"] == 3
+    assert calls == ["DeviceInfo"]
+
+
+def test_legacy_rules_default_to_device_name_and_reject_invalid_field(database, monkeypatch):
+    with Session(database) as db:
+        db.add(mde.MDEAssetTypeRules(id=1, rules_json=json.dumps([{"name":"PC", "pattern":"^d"}])))
+        db.commit()
+    assert mde.get_asset_config()["data"]["rules"] == [{"name":"PC","pattern":"^d","field":"DeviceName"}]
+    mde.save_asset_config(mde.AssetQueryConfigIn(query="DeviceInfo"))
+    monkeypatch.setattr(mde, "_hunting_query", lambda _: result([{"DeviceId":"a","DeviceName":"d001"}]))
+    mde.refresh_assets()
+    assert cached()["rows"][0]["AssetType"] == "PC"
+    with pytest.raises(HTTPException) as exc:
+        mde.save_asset_config(mde.AssetQueryConfigIn(query="DeviceInfo", rules=[
+            {"name":"bad", "pattern":".*", "field":"AssetType"}
+        ]))
+    assert exc.value.status_code == 422
+    assert cached()["rows"][0]["AssetType"] == "PC"
