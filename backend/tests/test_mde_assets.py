@@ -51,7 +51,7 @@ def test_refresh_snapshot_search_pagination_and_reopen(database, monkeypatch):
     assert mde.refresh_assets()["data"]["total"] == 2
     first = cached(size=1)
     assert first["rows"][0]["DeviceId"] == "a"
-    assert set(first["rows"][0]) == set(mde.ASSET_FIELDS)
+    assert set(first["rows"][0]) == set(mde.ASSET_FIELDS) | {"AssetType"}
     assert cached(page=2, size=1)["rows"][0]["SensorHealthState"] == "Inactive"
     assert cached(keyword="sccgd")["filtered_total"] == 1
     assert cached()["updated_at"]
@@ -85,3 +85,41 @@ def test_concurrent_refresh_is_rejected(database):
         assert exc.value.status_code == 409
     finally:
         mde._asset_refresh_lock.release()
+
+def test_asset_rules_last_match_wins_and_reclassifies_cached_rows(database, monkeypatch):
+    calls = []
+    def run(query):
+        calls.append(query)
+        return result([
+            {"DeviceId": "1", "DeviceName": "NB123.example.com"},
+            {"DeviceId": "2", "DeviceName": "d001"},
+            {"DeviceId": "3", "DeviceName": "unknown"},
+        ])
+    monkeypatch.setattr(mde, "_hunting_query", run)
+    rules = [
+        {"name": "PC", "pattern": "^[nd]"},
+        {"name": "笔记本", "pattern": "^n"},
+    ]
+    mde.save_asset_config(mde.AssetQueryConfigIn(query="DeviceInfo", rules=rules))
+    mde.refresh_assets()
+    types = {r["DeviceId"]: r["AssetType"] for r in cached()["rows"]}
+    assert types == {"1": "笔记本", "2": "PC", "3": "未分类"}
+    assert cached(keyword="笔记本")["filtered_total"] == 1
+    mde.save_asset_config(mde.AssetQueryConfigIn(query="DeviceInfo", rules=list(reversed(rules))))
+    assert cached(keyword="PC")["filtered_total"] == 2
+    assert calls == ["DeviceInfo"]
+    assert mde.get_asset_config()["data"]["rules"] == list(reversed(rules))
+    mde.save_asset_config(mde.AssetQueryConfigIn(query="DeviceInfo", rules=[]))
+    assert cached(keyword="未分类")["filtered_total"] == 3
+
+
+def test_invalid_regex_preserves_saved_settings(database):
+    rules = [{"name": "PC", "pattern": "^d"}]
+    mde.save_asset_config(mde.AssetQueryConfigIn(query="DeviceInfo", rules=rules))
+    before = mde.get_asset_config()
+    with pytest.raises(HTTPException) as exc:
+        mde.save_asset_config(mde.AssetQueryConfigIn(query="new query", rules=[{"name": "invalid", "pattern": "["}]))
+    assert exc.value.status_code == 422
+    assert mde.get_asset_config() == before
+    mde.save_asset_config(mde.AssetQueryConfigIn(query="new query"))
+    assert mde.get_asset_config()["data"]["rules"] == rules

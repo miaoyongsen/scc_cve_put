@@ -16,12 +16,12 @@
       <n-alert v-if="!configured && !loading" type="warning" style="margin-bottom:12px">请先在 MDE 系统配置中保存资产梳理 KQL。</n-alert>
       <n-alert v-if="error" type="error" style="margin-bottom:12px">{{error}}</n-alert>
       <n-space align="center" style="margin-bottom:14px">
-        <n-input v-model:value="keyword" clearable placeholder="搜索设备名称、组、IP、用户等" style="width:min(360px,65vw)" @keyup.enter="search"/>
+        <n-input v-model:value="keyword" clearable placeholder="搜索设备名称、类型、组、IP、用户等" style="width:min(360px,65vw)" @keyup.enter="search"/>
         <n-button :loading="loading" @click="search">查询</n-button>
         <n-button @click="reset">重置</n-button>
         <n-text depth="3">查询仅使用本地缓存</n-text>
       </n-space>
-      <n-data-table :columns="columns" :data="rows" :loading="loading" :pagination="false" :scroll-x="2650" :max-height="650" striped size="small" :row-key="r=>r.DeviceId">
+      <n-data-table :columns="columns" :data="rows" :loading="loading" :pagination="false" :scroll-x="2810" :max-height="650" striped size="small" :row-key="r=>r.DeviceId">
         <template #empty>
           <n-empty :description="updatedAt ? '没有匹配的资产' : '尚无资产缓存，请点击更新缓存'"/>
         </template>
@@ -58,6 +58,7 @@ function field(value){
 const plain=(title,key,width=160)=>({title,key,width,ellipsis:{tooltip:true},render:r=>field(r[key])})
 const columns=[
   plain('设备名称','DeviceName',195),
+  plain('资产类型','AssetType',160),
   plain('设备ID','DeviceId',200),
   plain('设备组','MachineGroup',145),
   plain('设备标签','DeviceManualTags',165),

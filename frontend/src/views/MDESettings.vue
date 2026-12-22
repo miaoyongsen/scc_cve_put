@@ -28,15 +28,31 @@
       <n-alert v-if="feedback" :type="feedback.ok?'success':'error'" style="margin-top:14px">{{feedback.message}}</n-alert>
     </n-form>
   </n-card>
-  <n-card title="资产梳理 KQL" style="margin-top:16px">
+  <n-card title="资产梳理规则" style="margin-top:16px">
     <n-form label-placement="top">
       <n-form-item label="全量资产查询语句">
-        <n-input v-model:value="assetQuery" type="textarea" :autosize="{minRows:8,maxRows:25}" placeholder="请输入资产梳理 KQL，输出约定的 15 个字段" :disabled="assetLoading"/>
+        <n-input v-model:value="assetQuery" type="textarea" :autosize="{minRows:8,maxRows:25}" placeholder="请输入资产梳理 KQL，输出约定的 15 个字段" :disabled="assetLoading || assetSaving"/>
       </n-form-item>
-      <n-space align="center">
-        <n-button type="primary" :loading="assetSaving" :disabled="assetLoading || !assetLoaded" @click="saveAssetQuery">保存资产 KQL</n-button>
+      <n-space justify="space-between" align="center" style="margin-bottom:8px">
+        <strong>资产类型正则匹配规则</strong>
+        <n-button size="small" :disabled="!assetLoaded || assetSaving || assetRules.length>=100" @click="addAssetRule">新增规则</n-button>
+      </n-space>
+      <n-text depth="3">按设备名称进行正则匹配（不区分大小写），从上到下执行；多个规则命中时以最后一条为准。</n-text>
+      <div v-for="(rule,index) in assetRules" :key="index" class="asset-rule-row">
+        <span class="asset-rule-order">{{index+1}}</span>
+        <n-input v-model:value="rule.name" placeholder="规则名称，例如 笔记本" :maxlength="100" :disabled="assetSaving"/>
+        <n-input v-model:value="rule.pattern" placeholder="正则表达式，例如 ^n" :maxlength="512" :disabled="assetSaving"/>
+        <n-space :wrap="false" :size="6">
+          <n-button size="small" :disabled="index===0 || assetSaving" @click="moveAssetRule(index,-1)">上移</n-button>
+          <n-button size="small" :disabled="index===assetRules.length-1 || assetSaving" @click="moveAssetRule(index,1)">下移</n-button>
+          <n-button size="small" type="error" :disabled="assetSaving" @click="assetRules.splice(index,1)">删除</n-button>
+        </n-space>
+      </div>
+      <n-text v-if="!assetRules.length" depth="3" style="display:block;margin:12px 0">暂无规则，资产类型默认为未分类。</n-text>
+      <n-space align="center" style="margin-top:16px">
+        <n-button type="primary" :loading="assetSaving" :disabled="assetLoading || !assetLoaded" @click="saveAssetQuery">保存资产梳理规则</n-button>
         <n-button @click="$router.push('/mde-assets')">前往资产梳理</n-button>
-        <n-text depth="3">仅保存语句，点击资产梳理中的更新缓存才执行查询。</n-text>
+        <n-text depth="3">保存规则后直接对本地缓存分类；只有更新缓存才执行 KQL。</n-text>
       </n-space>
     </n-form>
   </n-card>
@@ -93,20 +109,35 @@ async function test(){
   }catch(e){feedback.value={ok:false,message:err(e)}}
   finally{testing.value=false}
 }
+const assetRules=ref([])
 const assetQuery=ref(''),assetSaving=ref(false),assetLoading=ref(false),assetLoaded=ref(false)
 async function loadAssetQuery(){
   assetLoading.value=true
   try{
-    assetQuery.value=(await http.get('/asset-config')).data.data.query
+    const d=(await http.get('/asset-config')).data.data
+    assetQuery.value=d.query
+    assetRules.value=d.rules||[]
     assetLoaded.value=true
   }catch(e){msg.error(err(e))}
   finally{assetLoading.value=false}
 }
+function addAssetRule(){assetRules.value.push({name:'',pattern:''})}
+function moveAssetRule(index,step){
+  const target=index+step
+  if(target<0||target>=assetRules.value.length)return
+  const [rule]=assetRules.value.splice(index,1)
+  assetRules.value.splice(target,0,rule)
+}
 async function saveAssetQuery(){
+  if(assetRules.value.some(rule=>!rule.name.trim()||!rule.pattern.trim())){
+    msg.error('请填写每条规则的名称和正则表达式');return
+  }
   assetSaving.value=true
   try{
-    assetQuery.value=(await http.put('/asset-config',{query:assetQuery.value})).data.data.query
-    msg.success('资产 KQL 已保存，未执行查询')
+    const d=(await http.put('/asset-config',{query:assetQuery.value,rules:assetRules.value})).data.data
+    assetQuery.value=d.query
+    assetRules.value=d.rules
+    msg.success('资产梳理规则已保存，未执行 MDE 查询')
   }catch(e){msg.error(err(e))}
   finally{assetSaving.value=false}
 }
@@ -115,4 +146,8 @@ onMounted(()=>{load();loadAssetQuery()})
 <style scoped>
 .page{box-sizing:border-box;margin:18px auto;padding:0 16px 32px;max-width:1150px;min-width:0}
 h2{margin:0 0 16px}
+.asset-rule-row{display:grid;grid-template-columns:28px minmax(120px,1fr) minmax(160px,2fr) auto;align-items:center;gap:8px;margin-top:10px}
+.asset-rule-order{text-align:center;font-weight:600;color:#65758a}
+@media(max-width:760px){.asset-rule-row{grid-template-columns:24px minmax(0,1fr)}.asset-rule-row>:nth-child(3),.asset-rule-row>:nth-child(4){grid-column:2}}
+
 </style>

@@ -6,6 +6,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from threading import Lock
 from pathlib import Path
+from typing import Optional
 
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
@@ -50,6 +51,13 @@ class MDEAssetQueryConfig(Base):
     __tablename__="mde_asset_query_config"
     id: Mapped[int]=mapped_column(Integer,primary_key=True)
     query: Mapped[str]=mapped_column(Text,default="")
+
+
+class MDEAssetTypeRules(Base):
+    # Separate table keeps existing asset KQL and snapshots intact on upgrade.
+    __tablename__="mde_asset_type_rules"
+    id: Mapped[int]=mapped_column(Integer,primary_key=True)
+    rules_json: Mapped[str]=mapped_column(Text,default="[]")
 
 
 class MDEAssetCache(Base):
@@ -351,29 +359,77 @@ ASSET_FIELDS = (
 _asset_refresh_lock = Lock()
 
 
+class AssetTypeRuleIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    pattern: str = Field(min_length=1, max_length=512)
+
+
 class AssetQueryConfigIn(BaseModel):
     query: str = Field(default="", max_length=20000)
+    rules: Optional[list[AssetTypeRuleIn]] = Field(default=None, max_length=100)
+
+
+def _compile_asset_rules(rules):
+    compiled = []
+    for index, rule in enumerate(rules, start=1):
+        name = rule["name"].strip()
+        pattern = rule["pattern"]
+        if not name or not pattern.strip():
+            raise HTTPException(422, f"第 {index} 条资产类型规则的名称和正则表达式不能为空")
+        try:
+            compiled.append((name, re.compile(pattern, re.IGNORECASE)))
+        except (re.error, OverflowError, RecursionError) as exc:
+            raise HTTPException(422, f"第 {index} 条资产类型规则的正则表达式无效：{exc}")
+    return compiled
+
+
+def _asset_type(device_name, compiled):
+    if not device_name:
+        return "未分类"
+    asset_type = "未分类"
+    for name, pattern in compiled:
+        if pattern.search(str(device_name)):
+            # Later matching rules deliberately override earlier matches.
+            asset_type = name
+    return asset_type
 
 
 @router.get("/asset-config")
 def get_asset_config():
     with Session(engine) as db:
         config = db.get(MDEAssetQueryConfig, 1)
-        return {"code": 0, "data": {"query": config.query if config else ""}}
+        rule_config = db.get(MDEAssetTypeRules, 1)
+        return {"code": 0, "data": {
+            "query": config.query if config else "",
+            "rules": json.loads(rule_config.rules_json) if rule_config else [],
+        }}
 
 
 @router.put("/asset-config")
 def save_asset_config(body: AssetQueryConfigIn):
-    # Saving KQL never executes it or invalidates a successful snapshot.
+    # Saving KQL/rules never executes it or invalidates a successful snapshot.
     query = body.query.strip()
+    rules = None if body.rules is None else [
+        {"name": rule.name.strip(), "pattern": rule.pattern} for rule in body.rules
+    ]
+    if rules is not None:
+        _compile_asset_rules(rules)
     with Session(engine) as db:
         config = db.get(MDEAssetQueryConfig, 1)
         if config is None:
             config = MDEAssetQueryConfig(id=1)
             db.add(config)
         config.query = query
+        rule_config = db.get(MDEAssetTypeRules, 1)
+        if rules is not None:
+            if rule_config is None:
+                rule_config = MDEAssetTypeRules(id=1)
+                db.add(rule_config)
+            rule_config.rules_json = json.dumps(rules, ensure_ascii=False)
+        else:
+            rules = json.loads(rule_config.rules_json) if rule_config else []
         db.commit()
-    return {"code": 0, "data": {"query": query}}
+    return {"code": 0, "data": {"query": query, "rules": rules}}
 
 
 def _asset_rows(result):
@@ -408,6 +464,12 @@ def list_assets(
         rows = json.loads(cache.rows_json) if cache else []
         updated_at = cache.updated_at if cache else None
         configured = bool(config and config.query)
+        rule_config = db.get(MDEAssetTypeRules, 1)
+        rules = json.loads(rule_config.rules_json) if rule_config else []
+    compiled = _compile_asset_rules(rules)
+    # Classify the cached data with current rules; edits never require a new MDE query.
+    for row in rows:
+        row["AssetType"] = _asset_type(row.get("DeviceName"), compiled)
     total = len(rows)
     needle = keyword.strip().casefold()
     if needle:
