@@ -17,7 +17,7 @@
       <n-form-item label="CVE 编号">
         <n-space align="center" style="width:100%"><n-input v-model:value="form.data.cve_id" placeholder="CVE-2026-12345" style="width:min(340px,60vw)"/><n-button type="info" :loading="generating" :disabled="!validCve||busy||!settings.skill_id" @click="generate">AI 自动填充</n-button></n-space>
       </n-form-item>
-      <n-form-item label="补充情报资料（AI生成时使用，选填）"><n-input v-model:value="evidence" type="textarea" :rows="2" placeholder="粘贴厂商公告正文、准确版本范围、修复信息等；AI不会自动读取链接网页"/></n-form-item>
+      <n-form-item label="补充情报资料（AI生成时使用，选填）"><n-input v-model:value="evidence" type="textarea" :rows="2" placeholder="系统会优先查询公开 CVE 记录及部分厂商公告；也可粘贴官方正文、版本范围和修复信息补充证据"/></n-form-item>
       <n-alert type="info" style="margin-bottom:16px">AI为可选辅助功能；所有内容均可人工填写或微调。发送前请核实影响版本、升级版本和官方链接。</n-alert>
       <n-form-item label="危害等级"><n-select v-model:value="form.data.severity" :options="levels" style="max-width:240px"/></n-form-item>
       <n-form-item label="漏洞标题"><n-input v-model:value="form.data.title"/></n-form-item>
@@ -180,7 +180,7 @@ function search(){page.value=1;load()}
 function changePage(v){page.value=v;load()}
 function split(v){return (v||'').split(/[,;\s，；]+/).filter(Boolean)}
 async function open(r){if(busy.value)return;editing.value=r?.id??null;evidence.value='';form.value=blank();to.value=[];cc.value=[];if(r){form.value.name=r.name;form.value.deadline=pickerValueFromBeijing(r.deadline);form.value.data=r.data?JSON.parse(JSON.stringify(r.data)):{...blankData(),cve_id:r.cve||'',title:r.subject||'',vulnerability_summary:r.body||''};to.value=split(r.recipients);cc.value=split(r.cc)}visible.value=true;await loadSettings()}
-async function generate(){if(!validCve.value||busy.value)return;if(!confirm('AI生成结果将填充并替换当前情报字段，是否继续？'))return;generating.value=true;try{const data=(await http.post('/generate',{cve:form.value.data.cve_id,evidence:evidence.value})).data.data;form.value.data=data;msg.success('AI已填充，请人工核实和修改')}catch(e){msg.error(e.response?.data?.detail||e.message)}finally{generating.value=false}}
+async function generate(){if(!validCve.value||busy.value)return;if(!confirm('AI生成结果将填充并替换当前情报字段，是否继续？'))return;generating.value=true;try{const data=(await http.post('/generate',{cve:form.value.data.cve_id,evidence:evidence.value},{timeout:180000})).data.data;form.value.data=data;msg.success('AI已填充，请人工核实和修改')}catch(e){msg.error(e.response?.data?.detail||e.message)}finally{generating.value=false}}
 async function save(send){if(busy.value||send&&!ready.value)return;if(!form.value.deadline){msg.error('请选择任务截止日期和时间');return}if(send&&!confirm('确认向 '+to.value.join('; ')+' 发送该邮件？'))return;saving.value=true;try{
   const payload={...form.value,deadline:form.value.deadline?beijingIsoFromPicker(form.value.deadline):null,recipients:to.value.join(';'),cc:cc.value.join(';')};
   const response=editing.value?await http.put('/drafts/'+editing.value,payload):await http.post('/drafts',payload);
