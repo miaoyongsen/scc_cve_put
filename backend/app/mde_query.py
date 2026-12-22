@@ -565,7 +565,7 @@ def _asset_last_seen(value):
 def _asset_matches_filters(row, filters, start, end):
     for field, expected in filters.items():
         if expected and not any(
-            value.strip().casefold() == expected
+            value.strip().casefold() in expected
             for value in _asset_filter_values(row, field)
         ):
             return False
@@ -574,6 +574,13 @@ def _asset_matches_filters(row, filters, start, end):
         if last_seen is None or (start is not None and last_seen < start) or (end is not None and last_seen > end):
             return False
     return True
+
+
+def _asset_filter_set(value):
+    # API multi-selects arrive as repeated query parameters. Keep support for
+    # scalar values from legacy clients and direct internal calls.
+    values = [value] if isinstance(value, str) else (value or [])
+    return {item.strip().casefold() for item in values if item.strip()}
 
 
 def _filtered_asset_snapshot(
@@ -599,7 +606,7 @@ def _filtered_asset_snapshot(
     if (last_seen_start and start is None) or (last_seen_end and end is None) or (start and end and start > end):
         raise HTTPException(422, "最近上报时间范围无效")
     filters = {
-        ASSET_FILTER_FIELDS[key]: value.strip().casefold()
+        ASSET_FILTER_FIELDS[key]: _asset_filter_set(value)
         for key, value in {
             "asset_type": asset_type, "machine_group": machine_group,
             "login_name": login_name, "sensor_health_state": sensor_health_state,
@@ -620,8 +627,8 @@ def list_assets(
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=500),
     keyword: str = Query("", max_length=300),
-    asset_type: Annotated[str, Query(max_length=512)] = "",
-    machine_group: Annotated[str, Query(max_length=512)] = "",
+    asset_type: Annotated[Optional[list[Annotated[str, Field(max_length=512)]]], Query(max_length=200)] = None,
+    machine_group: Annotated[Optional[list[Annotated[str, Field(max_length=512)]]], Query(max_length=200)] = None,
     login_name: Annotated[str, Query(max_length=512)] = "",
     sensor_health_state: Annotated[str, Query(max_length=512)] = "",
     last_seen_start: Annotated[str, Query(max_length=64)] = "",
@@ -682,8 +689,8 @@ def _asset_excel_cell(sheet, value):
 @router.get("/assets/export")
 def export_assets(
     keyword: Annotated[str, Query(max_length=300)] = "",
-    asset_type: Annotated[str, Query(max_length=512)] = "",
-    machine_group: Annotated[str, Query(max_length=512)] = "",
+    asset_type: Annotated[Optional[list[Annotated[str, Field(max_length=512)]]], Query(max_length=200)] = None,
+    machine_group: Annotated[Optional[list[Annotated[str, Field(max_length=512)]]], Query(max_length=200)] = None,
     login_name: Annotated[str, Query(max_length=512)] = "",
     sensor_health_state: Annotated[str, Query(max_length=512)] = "",
     last_seen_start: Annotated[str, Query(max_length=64)] = "",

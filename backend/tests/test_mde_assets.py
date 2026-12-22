@@ -5,7 +5,8 @@ from io import BytesIO
 from openpyxl import load_workbook
 os.environ.setdefault("API_TOKEN", "test-only")
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from app import core, mde_query as mde
@@ -310,3 +311,46 @@ def test_export_all_filtered_rows_and_excel_text_safety(database, monkeypatch):
     empty = load_workbook(BytesIO(mde.export_assets(machine_group="none").body))
     assert empty.active.max_row == 1
     empty.close()
+
+def test_asset_type_and_group_multiselect_list_and_export(database, monkeypatch):
+    mde.save_asset_config(mde.AssetQueryConfigIn(query="DeviceInfo", rules=[
+        {"name":"PC","field":"DeviceName","pattern":"^d"},
+        {"name":"服务器","field":"DeviceName","pattern":"^s"},
+        {"name":"笔记本","field":"DeviceName","pattern":"^n"},
+    ]))
+    monkeypatch.setattr(mde, "_hunting_query", lambda _: result([
+        {"DeviceId":"1","DeviceName":"d001","MachineGroup":"SCCGD","SensorHealthState":"Active"},
+        {"DeviceId":"2","DeviceName":"s002","MachineGroup":"SCCHK","SensorHealthState":"Active"},
+        {"DeviceId":"3","DeviceName":"d003","MachineGroup":"SCTW","SensorHealthState":"Active"},
+        {"DeviceId":"4","DeviceName":"n004","MachineGroup":"SCCGD","SensorHealthState":"Active"},
+        {"DeviceId":"5","DeviceName":"s005","MachineGroup":"SCCGD","SensorHealthState":"Inactive"},
+    ]))
+    mde.refresh_assets()
+    def unexpected(*args):
+        pytest.fail("Multi-select must not execute KQL or RE")
+    monkeypatch.setattr(mde, "_hunting_query", unexpected)
+    monkeypatch.setattr(mde, "_compile_asset_rules", unexpected)
+    monkeypatch.setattr(mde, "_asset_type", unexpected)
+    filters = dict(asset_type=["pc","服务器"], machine_group=["sccgd","SCCHK"], sensor_health_state="Active")
+    assert {row["DeviceId"] for row in cached(**filters)["rows"]} == {"1","2"}
+    assert cached(asset_type=[], machine_group=[])["filtered_total"] == 5
+    assert cached(asset_type="PC", machine_group="SCCGD")["filtered_total"] == 1
+    params = [
+        ("asset_type","PC"), ("asset_type","服务器"),
+        ("machine_group","SCCGD"), ("machine_group","SCCHK"),
+        ("sensor_health_state","Active"),
+    ]
+    app = FastAPI()
+    app.include_router(mde.router)
+    app.dependency_overrides[core.auth] = lambda: None
+    with TestClient(app) as client:
+        assert client.get("/api/v1/mde/assets").json()["data"]["filtered_total"] == 5
+        assert client.get("/api/v1/mde/assets", params={"asset_type":"PC"}).json()["data"]["filtered_total"] == 2
+        response = client.get("/api/v1/mde/assets", params=params)
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["filtered_total"] == 2
+        response = client.get("/api/v1/mde/assets/export", params=params)
+        assert response.status_code == 200, response.text
+        book = load_workbook(BytesIO(response.content))
+        assert {row[2] for row in list(book.active.values)[1:]} == {"1","2"}
+        book.close()

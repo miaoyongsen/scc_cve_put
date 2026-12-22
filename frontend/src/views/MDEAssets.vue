@@ -19,7 +19,7 @@
       <div class="asset-filters">
         <div v-for="item in filterFields" :key="item.key" class="filter-field">
           <label>{{item.label}}</label>
-          <n-select v-if="!item.inputOnly && filterOptions[item.key]?.length" v-model:value="filters[item.key]" :options="filterOptions[item.key]" filterable tag clearable :placeholder="'选择或输入'+item.label"/>
+          <n-select v-if="!item.inputOnly && (item.multiple || filterOptions[item.key]?.length)" v-model:value="filters[item.key]" :options="filterOptions[item.key]||[]" :multiple="!!item.multiple" filterable tag clearable :placeholder="'选择或输入'+item.label"/>
           <n-input v-else :value="filters[item.key]||''" @update:value="value=>filters[item.key]=value" clearable :placeholder="'输入'+item.label" @keyup.enter="search"/>
         </div>
         <div class="filter-field time-filter">
@@ -50,19 +50,19 @@ import { ref, h, onMounted } from 'vue'
 import axios from 'axios'
 import { NAlert, NButton, NCard, NDataTable, NDatePicker, NEmpty, NInput, NPagination, NSelect, NSpace, NStatistic, NTag, NText, useMessage } from 'naive-ui'
 
-const http=axios.create({baseURL:'/api/v1/mde',timeout:240000})
+const http=axios.create({baseURL:'/api/v1/mde',timeout:240000,paramsSerializer:{indexes:null}})
 http.interceptors.request.use(c=>{c.headers.Authorization='Bearer '+(localStorage.getItem('token')||'');return c})
 const msg=useMessage()
 const rows=ref([]),total=ref(0),filteredTotal=ref(0),page=ref(1),pageSize=ref(50)
 const updatedAt=ref(''),configured=ref(false),keyword=ref(''),activeKeyword=ref(''),classificationPending=ref(false)
 const loading=ref(false),refreshing=ref(false),exporting=ref(false),error=ref('')
 const filterFields=[
-  {key:'asset_type',label:'资产类型'},
-  {key:'machine_group',label:'设备组'},
+  {key:'asset_type',label:'资产类型',multiple:true},
+  {key:'machine_group',label:'设备组',multiple:true},
   {key:'login_name',label:'登录账号',inputOnly:true},
   {key:'sensor_health_state',label:'传感器健康状态'}
 ]
-const emptyFilters=()=>Object.fromEntries(filterFields.map(item=>[item.key,null]))
+const emptyFilters=()=>Object.fromEntries(filterFields.map(item=>[item.key,item.multiple?[]:null]))
 const filters=ref(emptyFilters()),activeFilters=ref({}),filterOptions=ref({})
 const lastSeenRange=ref(null)
 const err=e=>typeof e.response?.data?.detail==='string'?e.response.data.detail:e.message
@@ -123,7 +123,7 @@ async function load(){
 }
 function search(){
   activeKeyword.value=keyword.value
-  activeFilters.value={...filters.value,
+  activeFilters.value={...Object.fromEntries(Object.entries(filters.value).map(([key,value])=>[key,Array.isArray(value)?[...value]:value])),
     last_seen_start:lastSeenRange.value?.[0]||'',
     last_seen_end:lastSeenRange.value?.[1]||''
   }
