@@ -6,7 +6,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from threading import Lock
 from pathlib import Path
-from typing import Optional
+from typing import Annotated, Optional
 
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
@@ -493,11 +493,90 @@ def _asset_rows(result):
     return sorted(by_id.values(), key=lambda row: (str(row["DeviceName"] or "").casefold(), row["DeviceId"]))
 
 
+ASSET_FILTER_FIELDS = {
+    "asset_type": "AssetType",
+    "machine_group": "MachineGroup",
+    "login_name": "LoginName",
+    "sensor_health_state": "SensorHealthState",
+}
+
+
+def _asset_filter_values(row, field):
+    value = row.get(field)
+    if field == "AssetType" and not value:
+        value = "未分类"
+    # Reuse only the value normalization, not any regex matching.
+    return _asset_match_values(value)
+
+
+def _asset_filter_options(rows, rules):
+    options = {key: {} for key in ASSET_FILTER_FIELDS}
+    for rule in rules:
+        name = rule["name"]
+        options["asset_type"].setdefault(name.casefold(), name)
+    for row in rows:
+        for key, field in ASSET_FILTER_FIELDS.items():
+            for value in _asset_filter_values(row, field):
+                value = value.strip()
+                if value:
+                    options[key].setdefault(value.casefold(), value)
+    return {
+        key: sorted(values.values(), key=str.casefold)
+        for key, values in options.items()
+    }
+
+
+@router.get("/assets/filter-options")
+def get_asset_filter_options():
+    # Options are taken from the entire cached snapshot and configured rule names,
+    # not from the current page or from live MDE.
+    with Session(engine) as db:
+        cache = db.get(MDEAssetCache, 1)
+        rules = _saved_asset_rules(db.get(MDEAssetTypeRules, 1))
+        rows = json.loads(cache.rows_json) if cache else []
+    return {"code": 0, "data": _asset_filter_options(rows, rules)}
+
+
+def _asset_last_seen(value):
+    if not value:
+        return None
+    # LastSeen is already expressed in Beijing wall-clock time by the configured
+    # KQL. Older snapshots may have an ISO suffix or a Chinese date format.
+    value = str(value).strip()
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).replace(tzinfo=None)
+    except ValueError:
+        try:
+            return datetime.strptime(value, "%Y年%m月%d日 %H:%M:%S")
+        except ValueError:
+            return None
+
+
+def _asset_matches_filters(row, filters, start, end):
+    for field, expected in filters.items():
+        if expected and not any(
+            value.strip().casefold() == expected
+            for value in _asset_filter_values(row, field)
+        ):
+            return False
+    if start is not None or end is not None:
+        last_seen = _asset_last_seen(row.get("LastSeen"))
+        if last_seen is None or (start is not None and last_seen < start) or (end is not None and last_seen > end):
+            return False
+    return True
+
+
 @router.get("/assets")
 def list_assets(
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=500),
     keyword: str = Query("", max_length=300),
+    asset_type: Annotated[str, Query(max_length=512)] = "",
+    machine_group: Annotated[str, Query(max_length=512)] = "",
+    login_name: Annotated[str, Query(max_length=512)] = "",
+    sensor_health_state: Annotated[str, Query(max_length=512)] = "",
+    last_seen_start: Annotated[str, Query(max_length=64)] = "",
+    last_seen_end: Annotated[str, Query(max_length=64)] = "",
 ):
     # Reads and searches only the persisted snapshot. No MDE credentials or API calls.
     with Session(engine) as db:
@@ -513,6 +592,19 @@ def list_assets(
         for row in rows:
             row.setdefault("AssetType", "未分类")
     total = len(rows)
+    start = _asset_last_seen(last_seen_start)
+    end = _asset_last_seen(last_seen_end)
+    if (last_seen_start and start is None) or (last_seen_end and end is None) or (start and end and start > end):
+        raise HTTPException(422, "最近上报时间范围无效")
+    filters = {
+        ASSET_FILTER_FIELDS[key]: value.strip().casefold()
+        for key, value in {
+            "asset_type": asset_type, "machine_group": machine_group,
+            "login_name": login_name, "sensor_health_state": sensor_health_state,
+        }.items()
+    }
+    if any(filters.values()) or start or end:
+        rows = [row for row in rows if _asset_matches_filters(row, filters, start, end)]
     needle = keyword.strip().casefold()
     if needle:
         rows = [row for row in rows if any(

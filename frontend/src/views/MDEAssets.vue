@@ -16,6 +16,17 @@
       <n-alert v-if="!configured && !loading" type="warning" style="margin-bottom:12px">请先在 MDE 系统配置中保存资产梳理 KQL。</n-alert>
       <n-alert v-if="classificationPending" type="info" style="margin-bottom:12px">旧版本缓存尚未保存资产类型，请在 MDE 系统配置中保存一次资产梳理规则，无需重新拉取 MDE 数据。</n-alert>
       <n-alert v-if="error" type="error" style="margin-bottom:12px">{{error}}</n-alert>
+      <div class="asset-filters">
+        <div v-for="item in filterFields" :key="item.key" class="filter-field">
+          <label>{{item.label}}</label>
+          <n-select v-if="filterOptions[item.key]?.length" v-model:value="filters[item.key]" :options="filterOptions[item.key]" filterable tag clearable :placeholder="'选择或输入'+item.label"/>
+          <n-input v-else :value="filters[item.key]||''" @update:value="value=>filters[item.key]=value" clearable :placeholder="'输入'+item.label" @keyup.enter="search"/>
+        </div>
+        <div class="filter-field time-filter">
+          <label>最近上报时间（北京时间）</label>
+          <n-date-picker v-model:formatted-value="lastSeenRange" type="datetimerange" format="yyyy-MM-dd HH:mm:ss" value-format="yyyy-MM-dd HH:mm:ss" clearable start-placeholder="开始时间" end-placeholder="结束时间"/>
+        </div>
+      </div>
       <n-space align="center" style="margin-bottom:14px">
         <n-input v-model:value="keyword" clearable placeholder="搜索设备名称、类型、组、IP、用户等" style="width:min(360px,65vw)" @keyup.enter="search"/>
         <n-button :loading="loading" @click="search">查询</n-button>
@@ -36,7 +47,7 @@
 <script setup>
 import { ref, h, onMounted } from 'vue'
 import axios from 'axios'
-import { NAlert, NButton, NCard, NDataTable, NEmpty, NInput, NPagination, NSpace, NStatistic, NTag, NText, useMessage } from 'naive-ui'
+import { NAlert, NButton, NCard, NDataTable, NDatePicker, NEmpty, NInput, NPagination, NSelect, NSpace, NStatistic, NTag, NText, useMessage } from 'naive-ui'
 
 const http=axios.create({baseURL:'/api/v1/mde',timeout:240000})
 http.interceptors.request.use(c=>{c.headers.Authorization='Bearer '+(localStorage.getItem('token')||'');return c})
@@ -44,6 +55,15 @@ const msg=useMessage()
 const rows=ref([]),total=ref(0),filteredTotal=ref(0),page=ref(1),pageSize=ref(50)
 const updatedAt=ref(''),configured=ref(false),keyword=ref(''),activeKeyword=ref(''),classificationPending=ref(false)
 const loading=ref(false),refreshing=ref(false),error=ref('')
+const filterFields=[
+  {key:'asset_type',label:'资产类型'},
+  {key:'machine_group',label:'设备组'},
+  {key:'login_name',label:'登录账号'},
+  {key:'sensor_health_state',label:'传感器健康状态'}
+]
+const emptyFilters=()=>Object.fromEntries(filterFields.map(item=>[item.key,null]))
+const filters=ref(emptyFilters()),activeFilters=ref({}),filterOptions=ref({})
+const lastSeenRange=ref(null)
 const err=e=>typeof e.response?.data?.detail==='string'?e.response.data.detail:e.message
 let requestId=0
 
@@ -75,12 +95,20 @@ const columns=[
   plain('最少登录账号','LeastLogin',220),
   plain('最近登录账号','LatestLogin',220)
 ]
+async function loadOptions(){
+  try{
+    const d=(await http.get('/assets/filter-options')).data.data
+    filterOptions.value=Object.fromEntries(filterFields.map(({key})=>[
+      key,(d[key]||[]).map(value=>({label:value,value}))
+    ]))
+  }catch(e){msg.error('筛选选项加载失败：'+err(e))}
+}
 async function load(){
   const id=++requestId
   loading.value=true
   error.value=''
   try{
-    const d=(await http.get('/assets',{params:{page:page.value,page_size:pageSize.value,keyword:activeKeyword.value}})).data.data
+    const d=(await http.get('/assets',{params:{page:page.value,page_size:pageSize.value,keyword:activeKeyword.value,...activeFilters.value}})).data.data
     if(id!==requestId)return
     rows.value=d.rows
     total.value=d.total
@@ -92,8 +120,21 @@ async function load(){
   }catch(e){if(id===requestId)error.value=err(e)}
   finally{if(id===requestId)loading.value=false}
 }
-function search(){activeKeyword.value=keyword.value;page.value=1;load()}
-function reset(){keyword.value='';search()}
+function search(){
+  activeKeyword.value=keyword.value
+  activeFilters.value={...filters.value,
+    last_seen_start:lastSeenRange.value?.[0]||'',
+    last_seen_end:lastSeenRange.value?.[1]||''
+  }
+  page.value=1
+  load()
+}
+function reset(){
+  keyword.value=''
+  filters.value=emptyFilters()
+  lastSeenRange.value=null
+  search()
+}
 function changePage(value){page.value=value;load()}
 function changeSize(value){pageSize.value=value;page.value=1;load()}
 async function refresh(){
@@ -103,14 +144,19 @@ async function refresh(){
   try{
     const d=(await http.post('/assets/refresh')).data.data
     page.value=1
-    await load()
+    await Promise.all([load(),loadOptions()])
     msg.success('资产缓存已更新，共 '+d.total+' 台')
   }catch(e){error.value=err(e)+'；上次成功的缓存不会被覆盖。'}
   finally{refreshing.value=false}
 }
-onMounted(load)
+onMounted(()=>{load();loadOptions()})
 </script>
 <style scoped>
 .page{box-sizing:border-box;max-width:100%;padding:18px 16px 32px;min-width:0}
 h2{margin:0}
+.asset-filters{display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px;margin-bottom:14px}
+.filter-field{flex:1 1 175px;min-width:0;max-width:280px}
+.filter-field label{display:block;margin-bottom:5px;font-size:13px;color:#526173}
+.time-filter{flex:2 1 380px;max-width:460px}
+@media(max-width:760px){.filter-field{max-width:none;flex-basis:calc(50% - 12px)}.time-filter{flex-basis:100%}}
 </style>

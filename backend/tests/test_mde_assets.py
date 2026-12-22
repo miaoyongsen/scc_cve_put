@@ -18,8 +18,8 @@ def database(monkeypatch, tmp_path):
     engine.dispose()
 
 
-def cached(page=1, size=50, keyword=""):
-    return mde.list_assets(page=page, page_size=size, keyword=keyword)["data"]
+def cached(page=1, size=50, keyword="", **filters):
+    return mde.list_assets(page=page, page_size=size, keyword=keyword, **filters)["data"]
 
 
 def result(rows):
@@ -229,3 +229,40 @@ def test_legacy_rules_default_to_device_name_and_reject_invalid_field(database, 
         ]))
     assert exc.value.status_code == 422
     assert cached()["rows"][0]["AssetType"] == "PC"
+
+def test_asset_filters_use_local_values_and_combine_before_pagination(database, monkeypatch):
+    mde.save_asset_config(mde.AssetQueryConfigIn(query="DeviceInfo", rules=[
+        {"name":"PC","field":"DeviceName","pattern":"^d"},
+        {"name":"服务器","field":"DeviceName","pattern":"^s"},
+        {"name":"未命中规则","field":"DeviceName","pattern":"^never"},
+    ]))
+    monkeypatch.setattr(mde, "_hunting_query", lambda _: result([
+        {"DeviceId":"1","DeviceName":"d001","MachineGroup":"SCCGD","LoginName":["Alice","Bob"],"SensorHealthState":"Active","LastSeen":"2026-12-22 10:00:00"},
+        {"DeviceId":"2","DeviceName":"d002","MachineGroup":"SCCGD","LoginName":'["Bob"]',"SensorHealthState":"Inactive","LastSeen":"2026-12-22T13:00:00Z"},
+        {"DeviceId":"3","DeviceName":"d003","MachineGroup":"SCCHK","LoginName":"Alice","SensorHealthState":"Active","LastSeen":"2026年12月22日 10:00:00"},
+        {"DeviceId":"4","DeviceName":"s004","MachineGroup":"SCCGD","LoginName":"Bobby","SensorHealthState":"Active","LastSeen":None},
+    ]))
+    mde.refresh_assets()
+    def unexpected(*args):
+        pytest.fail("Filtering must not execute KQL or RE")
+    monkeypatch.setattr(mde, "_hunting_query", unexpected)
+    monkeypatch.setattr(mde, "_compile_asset_rules", unexpected)
+    monkeypatch.setattr(mde, "_asset_type", unexpected)
+    opts = mde.get_asset_filter_options()["data"]
+    assert set(opts["asset_type"]) == {"PC","服务器","未命中规则"}
+    assert set(opts["machine_group"]) == {"SCCGD","SCCHK"}
+    assert set(opts["login_name"]) == {"Alice","Bob","Bobby"}
+    assert set(opts["sensor_health_state"]) == {"Active","Inactive"}
+    assert cached(sensor_health_state="active")["filtered_total"] == 3
+    assert cached(login_name="bob")["filtered_total"] == 2
+    result_page = cached(size=1, asset_type="pc", machine_group="sccgd",
+        login_name="bob", sensor_health_state="active",
+        last_seen_start="2026-12-22 10:00:00", last_seen_end="2026-12-22 10:00:00")
+    assert result_page["total"] == 4
+    assert result_page["filtered_total"] == 1
+    assert result_page["rows"][0]["DeviceId"] == "1"
+    assert cached(last_seen_start="2026-12-22 10:00:00", last_seen_end="2026-12-22 13:00:00")["filtered_total"] == 3
+    assert cached(asset_type="未命中规则")["filtered_total"] == 0
+    with pytest.raises(HTTPException) as exc:
+        cached(last_seen_start="2026-12-23 00:00:00", last_seen_end="2026-12-22 00:00:00")
+    assert exc.value.status_code == 422
