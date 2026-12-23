@@ -15,6 +15,7 @@
   <n-modal v-model:show="editorVisible" preset="card" title="Python 脚本配置" style="max-width:900px">
   <n-input v-model:value="name" placeholder="脚本名称" style="margin-bottom:12px"/>
   <n-select v-model:value="contentType" :options="typeOptions" style="width:320px;margin-bottom:12px"/>
+  <n-space align="center" style="margin-bottom:12px"><span>采集优先级（1 最先，100 最后）</span><n-input-number v-model:value="priority" :min="1" :max="100" :precision="0" :step="1" style="width:120px"/></n-space>
   <n-input v-model:value="code" type="textarea" :autosize="{minRows:15,maxRows:32}" style="font-family:monospace" placeholder="输入 Python 代码"/>
   <n-space style="margin-top:12px"><n-button type="primary" :loading="saving" @click="saveScript">保存配置</n-button><n-button @click="editorVisible=false">关闭</n-button></n-space>
   </n-modal>
@@ -27,10 +28,10 @@
 <script setup>
 import {ref,onMounted,h} from 'vue'
 import axios from 'axios'
-import {useMessage,NCard,NAlert,NSpace,NSelect,NButton,NInput,NH4,NText,NDataTable,NModal,NSwitch} from 'naive-ui'
+import {useMessage,NCard,NAlert,NSpace,NSelect,NButton,NInput,NInputNumber,NH4,NText,NDataTable,NModal,NSwitch} from 'naive-ui'
 const msg=useMessage(),scripts=ref([]),selectedId=ref(null),name=ref(''),code=ref(''),saving=ref(false),running=ref(false),output=ref('暂无运行结果')
-const editorVisible=ref(false),contentType=ref('vulnerability'),aiEnabled=ref(false)
-const columns=[{title:'脚本名称',key:'name'},{title:'内容类型',key:'content_type',render:r=>({vulnerability:'漏洞情报',article:'安全文章',article_review:'安全文章'}[r.content_type]||'漏洞情报')},{title:'更新时间',key:'updated_at'},{title:'操作',key:'actions',render:r=>h(NSpace,{},()=>[h(NButton,{size:'small',onClick:()=>choose(r.id)},()=> '编辑'),h(NButton,{size:'small',loading:running.value,onClick:()=>execute('test',r.id)},()=> '试运行'),h(NButton,{size:'small',loading:running.value,onClick:()=>execute('collect',r.id)},()=> '采集'),h(NButton,{size:'small',type:'error',onClick:()=>remove(r.id)},()=> '删除')])}]
+const editorVisible=ref(false),contentType=ref('vulnerability'),aiEnabled=ref(false),priority=ref(50)
+const columns=[{title:'脚本名称',key:'name'},{title:'优先级',key:'priority',width:85},{title:'内容类型',key:'content_type',render:r=>({vulnerability:'漏洞情报',article:'安全文章',article_review:'安全文章'}[r.content_type]||'漏洞情报')},{title:'更新时间',key:'updated_at'},{title:'操作',key:'actions',render:r=>h(NSpace,{},()=>[h(NButton,{size:'small',onClick:()=>choose(r.id)},()=> '编辑'),h(NButton,{size:'small',loading:running.value,onClick:()=>execute('test',r.id)},()=> '试运行'),h(NButton,{size:'small',loading:running.value,onClick:()=>execute('collect',r.id)},()=> '采集'),h(NButton,{size:'small',type:'error',onClick:()=>remove(r.id)},()=> '删除')])}]
 const typeOptions=[{label:'漏洞情报',value:'vulnerability'},{label:'安全文章（自动推送，无需审核）',value:'article'}]
 const http=axios.create({baseURL:'/api/v1/crawlers',timeout:45000})
 http.interceptors.request.use(c=>{c.headers.Authorization='Bearer '+(localStorage.getItem('token')||'');return c})
@@ -54,11 +55,11 @@ result = {
 }
 print(json.dumps(result, ensure_ascii=False))
 `
-function resetScript(){selectedId.value=null;name.value='';contentType.value='vulnerability';aiEnabled.value=false;code.value='';output.value='暂无运行结果';editorVisible.value=false}
+function resetScript(){selectedId.value=null;name.value='';contentType.value='vulnerability';aiEnabled.value=false;priority.value=50;code.value='';output.value='暂无运行结果';editorVisible.value=false}
 function newScript(){resetScript();code.value=example;editorVisible.value=true}
-function choose(id){const x=scripts.value.find(s=>s.id===id);if(x){selectedId.value=x.id;name.value=x.name;contentType.value=x.content_type==='article_review'?'article':(x.content_type||'vulnerability');aiEnabled.value=!!x.ai_enabled;code.value=x.code;output.value='暂无运行结果';editorVisible.value=true}}
+function choose(id){const x=scripts.value.find(s=>s.id===id);if(x){selectedId.value=x.id;name.value=x.name;contentType.value=x.content_type==='article_review'?'article':(x.content_type||'vulnerability');aiEnabled.value=!!x.ai_enabled;priority.value=x.priority??50;code.value=x.code;output.value='暂无运行结果';editorVisible.value=true}}
 async function load(){try{scripts.value=(await http.get('')).data.data}catch(e){msg.error(e.message)}}
-async function saveScript(){if(!name.value.trim()||!code.value.trim()){msg.warning('请填写名称和代码');return}saving.value=true;try{const body={name:name.value,code:code.value,content_type:contentType.value,ai_enabled:aiEnabled.value};const response=selectedId.value?await http.put('/'+selectedId.value,body):await http.post('',body);selectedId.value=response.data.data.id;await load();editorVisible.value=false;msg.success('脚本已保存')}catch(e){msg.error(JSON.stringify(e.response?.data?.detail||e.message))}finally{saving.value=false}}
+async function saveScript(){if(!name.value.trim()||!code.value.trim()){msg.warning('请填写名称和代码');return}if(!Number.isInteger(priority.value)||priority.value<1||priority.value>100){msg.warning('采集优先级必须为 1–100 的整数');return}saving.value=true;try{const body={name:name.value,code:code.value,content_type:contentType.value,ai_enabled:aiEnabled.value,priority:priority.value};const response=selectedId.value?await http.put('/'+selectedId.value,body):await http.post('',body);selectedId.value=response.data.data.id;await load();editorVisible.value=false;msg.success('脚本已保存')}catch(e){msg.error(JSON.stringify(e.response?.data?.detail||e.message))}finally{saving.value=false}}
 async function execute(path,id=selectedId.value){running.value=true;output.value='正在执行...';try{const r=await http.post('/'+id+'/'+path);const data=r.data.data;output.value=path==='test'?('退出码：'+data.exit_code+'\n\nstdout：\n'+(data.stdout||'(空)')+'\n\nstderr：\n'+(data.stderr||'(空)')):JSON.stringify(data,null,2);if(path==='test'&&data.exit_code!==0)msg.warning('脚本执行报错，已显示输出');else msg.success(path==='test'?'试运行结束':'已采集入库')}catch(e){output.value=JSON.stringify(e.response?.data?.detail||e.message,null,2);msg.error('执行失败，请查看输出')}finally{running.value=false}}
 async function collectAll(){running.value=true;output.value='正在依次采集全部 Python 脚本...';try{const d=(await http.post('/collect-all',{},{timeout:600000})).data.data;output.value=JSON.stringify(d,null,2);msg.success('完成 '+d.success+'/'+d.total+' 个脚本')}catch(e){output.value=String(e.response?.data?.detail||e.message);msg.error('批量采集失败')}finally{running.value=false}}
 async function runTest(){await execute('test')}

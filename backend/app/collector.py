@@ -187,17 +187,21 @@ def read_feed(url, api_key="", header_name="Authorization", on_status=None):
                "disclosure":disclosure,"tags":[],"references":[guid] if guid else [],
                "solutions":"","reason":[]}
 
-def _collect_configured_sources(progress=None):
+def _collect_configured_sources(progress=None, sources=None, summary=None):
     from .eligibility import evaluate
     from .review import Review, has_unknown_pending_review, resolve_unknown_reviews
     from .core import Vulnerability
     from sqlalchemy import select
-    summary={"sources":0,"items":0,"eligible":0,"notifications":0,"errors":[],"direct":0,"review_count":0,"new":0,"details":[]}
-    with Session(engine) as db:
-        sources=[(s.id,s.name,s.adapter,s.notes,s.ai_enabled) for s in db.scalars(select(IntelSource).where(IntelSource.enabled.is_(True))).all()]
-    for source_id,name,adapter,notes,ai_enabled in sources:
+    if summary is None:
+        summary={"sources":0,"items":0,"eligible":0,"notifications":0,"errors":[],"direct":0,"review_count":0,"new":0,"details":[]}
+    if sources is None:
+        with Session(engine) as db:
+            sources=[(s.id,s.name,s.adapter,s.notes,s.ai_enabled,s.priority)
+                     for s in db.scalars(select(IntelSource).where(IntelSource.enabled.is_(True))
+                         .order_by(IntelSource.priority,IntelSource.id)).all()]
+    for source_id,name,adapter,notes,ai_enabled,priority in sources:
         summary["sources"]+=1
-        detail={"name":name,"adapter":adapter,"http_status":None,"duplicates":[],"pushed":[],"pending":[],"items":0,"direct":0,"review_count":0,"new":0,"status":"running","filtered_severity":0,"filtered_date":0,"filtered_keyword":0,"filtered_rule":0,"missing_date":0}
+        detail={"name":name,"adapter":adapter,"priority":priority,"http_status":None,"duplicates":[],"pushed":[],"pending":[],"items":0,"direct":0,"review_count":0,"new":0,"status":"running","filtered_severity":0,"filtered_date":0,"filtered_keyword":0,"filtered_rule":0,"missing_date":0}
         summary["details"].append(detail)
         if progress:progress(summary)
         if adapter != "rss":
@@ -310,9 +314,28 @@ def _collect_configured_sources(progress=None):
 import threading
 _collection_mutex=threading.Lock()
 
+def _collection_plan(mode):
+    """Snapshot one cross-type execution order for this run.
+
+    Smaller priorities execute first. Ties keep the previous RSS-first,
+    ascending-ID order. Article-only scheduling never runs vulnerability RSS.
+    """
+    from .crawler import CrawlerScript
+    with Session(engine) as db:
+        rss=[] if mode=="article" else [
+            (s.id,s.name,s.adapter,s.notes,s.ai_enabled,s.priority)
+            for s in db.scalars(select(IntelSource).where(IntelSource.enabled.is_(True))).all()]
+        scripts=[(x.id,x.name,x.priority) for x in db.scalars(select(CrawlerScript)).all()
+                 if mode=="all" or (mode=="article" and x.content_type in ("article","article_review"))
+                 or (mode=="vulnerability" and x.content_type=="vulnerability")]
+    plan=[(s[-1],0,s[0],"rss",s) for s in rss]
+    plan.extend((s[-1],1,s[0],"python",s) for s in scripts)
+    return [(kind,payload) for _,_,_,kind,payload in sorted(plan,key=lambda row:row[:3])]
+
+
 def collect_configured_sources(progress=None, mode="all"):
     from .core import _active_run, begin_run, finish_run
-    from .crawler import CrawlerScript, _collect_script
+    from .crawler import _collect_script
     if not _collection_mutex.acquire(blocking=False):
         raise RuntimeError("已有统一采集任务正在运行")
     run_id=None
@@ -325,20 +348,16 @@ def collect_configured_sources(progress=None, mode="all"):
         token=_active_run.set(run_id)
         summary={"sources":0,"items":0,"eligible":0,"notifications":0,
                  "errors":[],"direct":0,"review_count":0,"new":0,"details":[]}
-        try:
-            if mode!="article":
-                rss=_collect_configured_sources(progress)
-                summary.update(rss)
-        except Exception as exc:
-            log.exception("RSS collection failed")
-            summary["errors"].append("RSS: "+str(exc)[:200])
-        if progress:progress(summary)
-        with Session(engine) as db:
-            scripts=[(x.id,x.name) for x in db.scalars(select(CrawlerScript).order_by(CrawlerScript.id)).all()
-                     if mode=="all" or (mode=="article" and x.content_type in ("article","article_review"))
-                     or (mode=="vulnerability" and x.content_type=="vulnerability")]
-        for script_id,name in scripts:
-            detail={"id":script_id,"name":name,"adapter":"python","http_status":None,
+        for kind,source in _collection_plan(mode):
+            if kind=="rss":
+                try:
+                    _collect_configured_sources(progress,sources=[source],summary=summary)
+                except Exception as exc:
+                    log.exception("RSS collection failed")
+                    summary["errors"].append(source[1]+": "+str(exc)[:200])
+                continue
+            script_id,name,priority=source
+            detail={"id":script_id,"name":name,"adapter":"python","priority":priority,"http_status":None,
                     "status":"running","items":0,"new":0,"direct":0,"review_count":0,
                     "notifications":0,"duplicates":[],"pushed":[],"pending":[]}
             summary["sources"]+=1
@@ -417,4 +436,5 @@ def collect_configured_sources(progress=None, mode="all"):
         if digest_token is not None:end_digest(digest_token)
         if token is not None:_active_run.reset(token)
         _collection_mutex.release()
+
 
