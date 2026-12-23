@@ -367,6 +367,7 @@ def collect_configured_sources(progress=None, mode="all"):
                 if progress:progress(summary)
         delivery=flush_digest()
         summary["notifications"]+=delivery["notifications"]
+        summary["deferred_cves"]=delivery.get("deferred_cves",0)
         summary["errors"].extend(delivery["errors"])
         # Resolve each queued article's final delivery state in the durable run summary.
         article_delivery_errors=[e for e in delivery["errors"] if e.startswith("安全文章")]
@@ -416,3 +417,4 @@ def collect_configured_sources(progress=None, mode="all"):
         if digest_token is not None:end_digest(digest_token)
         if token is not None:_active_run.reset(token)
         _collection_mutex.release()
+

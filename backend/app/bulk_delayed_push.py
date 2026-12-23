@@ -165,7 +165,8 @@ def process_due():
     import os
     from .legacy_notify import format_wecom_with_ai
     from .push_config import current
-    from .notification_digest import build_digest_chunks, normalize_digest_body
+    from .notification_digest import build_digest_chunks, normalize_digest_body, MAX_CVES_PER_ROUND
+    from .collection_config import interval_minutes
     with _run_lock, cve_delivery_guard():
         # Only tasks actually claimed for a webhook call are marked sending.
         # After a crash their delivery is uncertain; never retry them blindly.
@@ -180,7 +181,7 @@ def process_due():
             with Session(engine) as db:
                 tasks=db.scalars(select(DelayedBulkPush).where(
                     DelayedBulkPush.status=="queued",DelayedBulkPush.due_at<=utcnow()
-                ).order_by(DelayedBulkPush.due_at,DelayedBulkPush.id)).all()
+                ).order_by(DelayedBulkPush.created_at,DelayedBulkPush.id)).all()
                 if not tasks:
                     return
                 candidates=[]
@@ -197,6 +198,13 @@ def process_due():
                     else:
                         seen.add(task.cve)
                         candidates.append((task.id,item))
+                # Overflow stays durable and cannot be picked up by the worker's
+                # ten-second polling loop. Retry at the normal CVE interval.
+                if len(candidates)>MAX_CVES_PER_ROUND:
+                    next_due=utcnow()+timedelta(minutes=interval_minutes())
+                    for task_id,_ in candidates[MAX_CVES_PER_ROUND:]:
+                        db.get(DelayedBulkPush,task_id).due_at=next_due
+                    candidates=candidates[:MAX_CVES_PER_ROUND]
                 db.commit()
 
             # Render each complete template (including cached AI analysis) before
@@ -224,7 +232,7 @@ def process_due():
                 task_ids[id(item)]=task_id
                 bodies[id(item)]=body
             if not entries:
-                continue
+                return
 
             header="## SCC CVE 漏洞情报汇总\n> **推送时间**："+datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")+"\n> **情报数量**："+str(len(entries))+" 条\n"
             chunks=build_digest_chunks(header,entries,[body for _,body in entries])
@@ -290,6 +298,7 @@ def process_due():
                     log_run(item,"manual","推送成功" if sent else "推送失败",
                         "延时批量合并推送（1小时后）" if sent else "延时批量推送："+error)
 
+            return  # one bounded sending round per worker invocation
 
 def _loop():
     while not _stop.is_set():
@@ -316,3 +325,4 @@ def stop_worker():
     _wake.set()
     if _worker:
         _worker.join(timeout=5)
+

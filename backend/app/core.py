@@ -65,6 +65,17 @@ if engine.dialect.name == "sqlite":
         )
 
 class Base(DeclarativeBase): pass
+class CVEDigestQueue(Base):
+    """Durable FIFO for the next normal CVE digest, separate from articles."""
+    __tablename__ = "cve_digest_queue"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    identity: Mapped[str] = mapped_column(String(340), unique=True, index=True)
+    cve: Mapped[str] = mapped_column(String(40), default="", index=True)
+    vuln_key: Mapped[str] = mapped_column(String(300), default="", index=True)
+    item_json: Mapped[str] = mapped_column(Text)
+    message: Mapped[str] = mapped_column(Text)
+    approval: Mapped[bool] = mapped_column(Boolean, default=False)
+
 class Vulnerability(Base):
     __tablename__ = "vulnerabilities"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -575,7 +586,10 @@ def list_vulnerabilities(page:int=1,size:int=20,severity:str="",source:str="",q:
             from .manual_cve_push import ManualCVEQueue
             group_cves={v.cve.upper() for v,_,_,_ in records if v.cve}
             pending_cves=set()
+            pending_keys=set(db.scalars(select(CVEDigestQueue.vuln_key).where(
+                CVEDigestQueue.vuln_key.in_([v.key for v,_,_,_ in records]))).all()) if records else set()
             if group_cves:
+                pending_cves.update(db.scalars(select(CVEDigestQueue.cve).where(CVEDigestQueue.cve.in_(group_cves))).all())
                 pending_cves.update(db.scalars(select(DelayedBulkPush.cve).where(
                     DelayedBulkPush.cve.in_(group_cves),
                     DelayedBulkPush.status.in_(("queued","sending")))).all())
@@ -594,7 +608,7 @@ def list_vulnerabilities(page:int=1,size:int=20,severity:str="",source:str="",q:
                 ) if v.cve else (count,int(sent_count or 0),sent_at)
                 item["group_count"]=true_count
                 item["group_sent_count"]=true_sent
-                pending=bool(v.cve and v.cve.upper() in pending_cves)
+                pending=v.key in pending_keys or bool(v.cve and v.cve.upper() in pending_cves)
                 item["pending_push"]=pending
                 item["wecom_sent"]=true_sent>0
                 item["delivery_status"]="已推送" if item["wecom_sent"] else "未推送"
@@ -612,10 +626,13 @@ def list_vulnerabilities(page:int=1,size:int=20,severity:str="",source:str="",q:
             DelayedBulkPush.status.in_(("queued","sending")))).all()) if ids else set()
         manual_pending=set(db.scalars(select(ManualCVEQueue.cve).where(
             ManualCVEQueue.cve.in_(cves),ManualCVEQueue.status=="queued")).all()) if cves else set()
+        digest_pending=set(db.scalars(select(CVEDigestQueue.cve).where(CVEDigestQueue.cve.in_(cves))).all()) if cves else set()
+        digest_keys=set(db.scalars(select(CVEDigestQueue.vuln_key).where(
+            CVEDigestQueue.vuln_key.in_([v.key for v in rows]))).all()) if rows else set()
         output=[]
         for row in rows:
             item=serialize(row)
-            pending=row.id in pending_ids or bool(row.cve and row.cve.upper() in manual_pending)
+            pending=row.key in digest_keys or row.id in pending_ids or bool(row.cve and row.cve.upper() in (manual_pending | digest_pending))
             item["pending_push"]=pending
             item["delivery_status"]="已推送" if row.wecom_sent is True else "未推送"
             output.append(item)
@@ -890,3 +907,4 @@ if UI_DIR.is_dir() and (UI_DIR / "index.html").is_file():
         if requested.is_relative_to(UI_DIR.resolve()) and requested.is_file():
             return FileResponse(requested)
         return FileResponse(UI_DIR / "index.html")
+

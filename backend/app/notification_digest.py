@@ -2,12 +2,14 @@
 from contextvars import ContextVar
 from datetime import datetime, timezone
 import os
+import json
 import time
 from .notifications import send_wecom_markdown
 from .push_config import current
 from .core import log_run
 
 _active_digest=ContextVar("active_notification_digest",default=None)
+MAX_CVES_PER_ROUND=30
 MAX_MARKDOWN=3500  # Includes the digest header; safely below sender's 3720-byte limit.
 # Reserve room for the "第 N/M 部分" header inserted after grouping.
 DIGEST_PART_LABEL_BYTES=120
@@ -128,8 +130,88 @@ def add_approved_reviews_to_digest(digest):
         (item,msg) for item,msg in digest["vulnerability"]
         if (item.get("cve") or "").upper() not in reviewed_cves
     ]
+    digest["approval_keys"]={item.get("key") for item,_ in entries}
     digest["vulnerability"]=entries+remaining
     return len(entries)
+
+
+def _queue_identity(item):
+    from .notifications import delivery_cve
+    code=delivery_cve(item)
+    return "cve:"+code if code else "key:"+str(item.get("key") or "")
+
+
+def _persist_and_select_cves(entries, approval_keys):
+    """Merge old and new entries in durable FIFO order; save before any send.
+
+    Review/manual approvals must still be pending in their own source queue.
+    Automatic entries must still exist with the same CVE at send time.
+    """
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+    from .core import engine, CVEDigestQueue, Vulnerability
+    from .notifications import delivery_cve, filter_delivered_entries
+    from .review import Review
+
+    fresh={}
+    for item,msg in entries:
+        fresh.setdefault(_queue_identity(item),(item,msg))
+    ordered=[]
+    with Session(engine) as db:
+        for row in db.scalars(select(CVEDigestQueue).order_by(CVEDigestQueue.id)).all():
+            pair=fresh.pop(row.identity,None)
+            if pair is None:
+                if row.approval:
+                    db.delete(row)  # no longer pending in the original workflow
+                    continue
+                item=json.loads(row.item_json)
+                vuln=db.scalar(select(Vulnerability).where(Vulnerability.key==row.vuln_key))
+                if not vuln or (vuln.cve or "").strip().upper()!=(item.get("cve") or "").strip().upper():
+                    db.delete(row)
+                    continue
+                review=db.scalar(select(Review).where(Review.vulnerability_id==vuln.id))
+                if review and review.status!="queued" and not (
+                    review.status=="pending" and review.matched_keyword=="等级未知"
+                ):
+                    db.delete(row)
+                    continue
+                pair=(item,row.message)
+            else:
+                item,msg=pair
+                row.cve=delivery_cve(item)
+                row.vuln_key=str(item.get("key") or "")
+                row.item_json=json.dumps(item,ensure_ascii=False,default=str)
+                row.message=msg
+                row.approval=item.get("key") in approval_keys
+            ordered.append(pair)
+        for identity,(item,msg) in fresh.items():
+            db.add(CVEDigestQueue(identity=identity,cve=delivery_cve(item),
+                vuln_key=str(item.get("key") or ""),
+                item_json=json.dumps(item,ensure_ascii=False,default=str),
+                message=msg,approval=item.get("key") in approval_keys))
+            ordered.append((item,msg))
+        db.commit()
+
+    # Same final severity, history and record-only checks as the original digest.
+    eligible=filter_delivered_entries(ordered)
+    kept={_queue_identity(item) for item,_ in eligible}
+    discarded=[item for item,_ in ordered if _queue_identity(item) not in kept]
+    _remove_digest_entries(discarded)
+    return eligible
+
+
+def _remove_digest_entries(items):
+    if not items:
+        return
+    from sqlalchemy import delete
+    from sqlalchemy.orm import Session
+    from .core import engine, CVEDigestQueue
+    identities=list({_queue_identity(item) for item in items})
+    with Session(engine) as db:
+        for offset in range(0,len(identities),300):
+            db.execute(delete(CVEDigestQueue).where(
+                CVEDigestQueue.identity.in_(identities[offset:offset+300])))
+        db.commit()
 
 
 def flush_digest():
@@ -156,10 +238,14 @@ def _flush_digest_locked():
     for kind,label in (("vulnerability","漏洞情报"),("article","安全文章")):
         entries=digest[kind]
         if kind=="vulnerability":
-            from .notifications import filter_delivered_entries
-            # Last mandatory gate, immediately before building and sending WeCom payload.
-            # Re-read persisted severities to reject stale or downgraded queue entries.
-            entries=filter_delivered_entries(entries)
+            if not digest.get("include_pending_cves",True):
+                continue
+            entries=_persist_and_select_cves(entries,digest.get("approval_keys",set()))
+            deferred=entries[MAX_CVES_PER_ROUND:]
+            entries=entries[:MAX_CVES_PER_ROUND]
+            result["deferred_cves"]=len(deferred)
+            for item,_ in deferred:
+                log_run(item,"direct","等待推送","本轮最多推送30条，顺延至下次推送")
         if kind=="article":
             from sqlalchemy.orm import Session
             from .core import engine
@@ -209,6 +295,7 @@ def _flush_digest_locked():
                     from .manual_cve_push import confirm_manual_delivery
                     confirm_queued_delivery(part_entries)
                     confirm_manual_delivery(part_entries)
+                    _remove_digest_entries(part_entries)
                 result["notifications"]+=len(part_entries)
                 result["pushed"].extend(
                     {"title":item.get("title"),"cve":item.get("cve"),
@@ -228,3 +315,4 @@ def _flush_digest_locked():
                 for item in part_entries:
                     log_run(item,"article" if kind=="article" else "direct","推送失败",str(exc)[:500])
     return result
+
