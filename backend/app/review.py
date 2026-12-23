@@ -237,7 +237,7 @@ def bulk_record_only(body: BulkRecordInput):
         items=[serialize(vuln) for _,vuln in rows]
     for item in items:
         log_run(item,"review","仅记录不推送","人工批量记录至漏洞监控，禁止自动推送")
-    return {"code":0,"data":{"recorded":len(items)},"message":"已记录到漏洞监控，未发送"}
+    return {"code":0,"data":{"recorded":len(items),"reviewed_at":now},"message":"已记录到漏洞监控，未发送"}
 
 
 @router.post("/bulk-delete")
@@ -322,31 +322,70 @@ def confirm_queued_delivery(items):
         return len(rows)
 
 
+def _approve_pending(db, vulnerability_id, now):
+    """Apply the same validation and delivery deduplication to both approve paths."""
+    review=db.scalar(select(Review).where(Review.vulnerability_id==vulnerability_id))
+    if not review or review.status!="pending":
+        raise HTTPException(409,"该记录不是待审核状态")
+    vuln=db.get(Vulnerability,vulnerability_id)
+    if not vuln:
+        raise HTTPException(404,"Vulnerability not found")
+    _validate_review_fields(vuln.cve,vuln.severity,complete=True)
+    from .notifications import already_delivered
+    duplicate=already_delivered(db,vuln.cve)
+    review.status="approved" if duplicate else "queued"
+    review.reviewed_at=now
+    return vuln, {"id":vulnerability_id,"status":review.status,
+        "reviewed_at":now,"duplicate":duplicate}
+
+
+def _log_approval(item, result):
+    if result["duplicate"]:
+        log_run(item,"review","重复跳过","重复 CVE，历史已推送")
+    else:
+        log_run(item,"review","等待合并推送","人工审核已确认，等待下一次正常采集合并推送")
+
+
+class BulkApproveInput(BaseModel):
+    ids: list[int]=Field(...,min_length=1,max_length=500)
+
+
+@router.post("/bulk-approve")
+def bulk_approve(body: BulkApproveInput):
+    """Queue eligible selected reviews in one transaction, never send immediately."""
+    from .notifications import cve_delivery_guard
+    ids=list(dict.fromkeys(body.ids))
+    results=[]
+    skipped=[]
+    with cve_delivery_guard(), Session(engine) as db:
+        now=datetime.now(timezone.utc)
+        for vulnerability_id in ids:
+            try:
+                vuln,result=_approve_pending(db,vulnerability_id,now)
+                results.append((vuln,result))
+            except HTTPException as exc:
+                skipped.append({"id":vulnerability_id,"reason":exc.detail})
+        db.commit()
+        completed=[(serialize(vuln),result) for vuln,result in results]
+    for item,result in completed:
+        _log_approval(item,result)
+    return {"code":0,"data":{"queued":sum(r["status"]=="queued" for _,r in completed),
+        "duplicates":sum(r["duplicate"] for _,r in completed),
+        "updated":[r for _,r in completed],"skipped":skipped},
+        "message":"processed"}
+
+
 @router.post("/{vulnerability_id}/approve")
 def approve(vulnerability_id:int):
     """Confirm approval only; deliver on the next regular digest flush."""
-    with Session(engine) as db:
-        review=db.scalar(select(Review).where(Review.vulnerability_id==vulnerability_id))
-        if not review or review.status!="pending":
-            raise HTTPException(409,"该记录不是待审核状态")
-        vuln=db.get(Vulnerability,vulnerability_id)
-        if not vuln:
-            raise HTTPException(404,"Vulnerability not found")
-        _validate_review_fields(vuln.cve,vuln.severity,complete=True)
-        from .notifications import already_delivered
-        if already_delivered(db,vuln.cve):
-            review.status="approved"
-            review.reviewed_at=datetime.now(timezone.utc)
-            db.commit()
-            item=serialize(vuln)
-            log_run(item,"review","重复跳过","重复 CVE，历史已推送")
-            return {"code":0,"message":"该 CVE 历史已推送，不再重复推送","data":{"status":"approved","duplicate":True}}
-        review.status="queued"
-        review.reviewed_at=datetime.now(timezone.utc)
+    from .notifications import cve_delivery_guard
+    with cve_delivery_guard(), Session(engine) as db:
+        vuln,result=_approve_pending(db,vulnerability_id,datetime.now(timezone.utc))
         db.commit()
         item=serialize(vuln)
-    log_run(item,"review","等待合并推送","人工审核已确认，等待下一次正常采集合并推送")
-    return {"code":0,"message":"queued for next collection","data":{"status":"queued"}}
+    _log_approval(item,result)
+    return {"code":0,"message":"该 CVE 历史已推送，不再重复推送" if result["duplicate"] else "queued for next collection",
+        "data":result}
 
 
 @router.post("/{vulnerability_id}/reject")
@@ -355,6 +394,8 @@ def reject(vulnerability_id:int):
         review=db.scalar(select(Review).where(Review.vulnerability_id==vulnerability_id))
         if not review or review.status!="pending":raise HTTPException(409,"Not pending approval")
         review.status="rejected"
-        review.reviewed_at=datetime.now(timezone.utc)
+        now=datetime.now(timezone.utc)
+        review.reviewed_at=now
         db.commit()
-    return {"code":0,"message":"rejected"}
+    return {"code":0,"message":"rejected","data":{"id":vulnerability_id,"status":"rejected","reviewed_at":now}}
+
