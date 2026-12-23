@@ -149,6 +149,17 @@ class RunRecord(Base):
     url: Mapped[str]=mapped_column(Text,default="")
     run_id: Mapped[int]=mapped_column(Integer,nullable=True,index=True)
 
+class FilteredCVEHistory(Base):
+    """Persistent negative whitelist evidence; independent of rotating run logs."""
+    __tablename__="filtered_cve_history"
+    cve: Mapped[str]=mapped_column(String(50),primary_key=True)
+    title: Mapped[str]=mapped_column(Text,nullable=False)
+    severity: Mapped[str]=mapped_column(String(20),nullable=False)
+    source: Mapped[str]=mapped_column(String(120),nullable=False)
+    source_url: Mapped[str]=mapped_column(Text,default="")
+    recorded_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=lambda:datetime.now(timezone.utc))
+
+
 class RawCollectionItem(Base):
     """One parsed upstream item before keyword, severity and time filters."""
     __tablename__="raw_collection_items"
@@ -392,7 +403,7 @@ def _summary_metrics(summary,metrics):
         total=sum(x.get("items",x.get("count",0)) or 0 for x in details)
     filtered=sum((x.get("filtered") if x.get("filtered") is not None else
         sum(x.get(k,0) or 0 for k in
-            ("filtered_severity","filtered_date","filtered_keyword","filtered_rule","missing_date")))
+            ("filtered_severity","filtered_date","filtered_keyword","filtered_rule","missing_date","filtered_history")))
         for x in details)
     return {"collected":total,"filtered":filtered,"accepted":max(0,total-filtered),
         "unclassified":0,"filtered_reasons":{},"outcomes":{},"historical_estimate":True}

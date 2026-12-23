@@ -47,14 +47,18 @@ def matching_keywords(item, keywords=None):
     return result
 
 
+def current_config():
+    return {
+        "severities":set(allowed_severities()),
+        "hours":lookback_hours(),
+        "keywords":[x.casefold() for x in whitelist_keywords()],
+    }
+
+
 def evaluate(item, config=None):
     """Return (action, matched_keyword, rejection_reason): direct/review/filtered."""
     if config is None:
-        config={
-            "severities":set(allowed_severities()),
-            "hours":lookback_hours(),
-            "keywords":[x.casefold() for x in whitelist_keywords()],
-        }
+        config=current_config()
     if (item.get("severity") or "未知") not in config["severities"]:
         return None,None,"severity"
     if config["hours"]:
@@ -85,3 +89,4 @@ def evaluate(item, config=None):
     if config["keywords"]:
         return None,None,"keyword"
     return "direct",None,None
+

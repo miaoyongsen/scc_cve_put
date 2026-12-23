@@ -30,7 +30,7 @@ def secondary_cves(item):
     return found
 
 
-def queue_secondary_cves(item):
+def queue_secondary_cves(item,skip_history=False):
     """Create one distinct pending-review record per additional text CVE.
 
     Records are idempotent per upstream item key and CVE. Never amend the
@@ -43,6 +43,18 @@ def queue_secondary_cves(item):
     if not source_key:
         return []
     added=[]
+    # VulDB can also mention secondary CVEs in its description. Do not
+    # recreate a known irrelevant CVE through this separate review path.
+    if skip_history:
+        from .filtered_cve_history import lookup_history, history_reason, HISTORY_OUTCOME
+        remaining=[]
+        for cve in cves:
+            hit=lookup_history(engine,cve)
+            if hit:
+                log_run({**item,"cve":cve},"filtered",HISTORY_OUTCOME,history_reason(hit))
+            else:
+                remaining.append(cve)
+        cves=remaining
     with Session(engine) as db:
         for cve in cves:
             key="text-cve:"+hashlib.sha256((source_key+"|"+cve).encode()).hexdigest()
@@ -80,3 +92,4 @@ def queue_secondary_cves(item):
     for extra in added:
         log_run(extra,"review","待审核",REVIEW_REASON+"；禁止自动推送")
     return added
+

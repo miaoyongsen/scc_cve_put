@@ -188,7 +188,9 @@ def read_feed(url, api_key="", header_name="Authorization", on_status=None):
                "solutions":"","reason":[]}
 
 def _collect_configured_sources(progress=None, sources=None, summary=None):
-    from .eligibility import evaluate
+    from .eligibility import evaluate, current_config
+    from .filtered_cve_history import (is_vuldb_url, lookup_history, remember_unmatched,
+        history_reason, HISTORY_OUTCOME)
     from .review import Review, has_unknown_pending_review, resolve_unknown_reviews
     from .core import Vulnerability
     from sqlalchemy import select
@@ -201,7 +203,7 @@ def _collect_configured_sources(progress=None, sources=None, summary=None):
                          .order_by(IntelSource.priority,IntelSource.id)).all()]
     for source_id,name,adapter,notes,ai_enabled,priority in sources:
         summary["sources"]+=1
-        detail={"name":name,"adapter":adapter,"priority":priority,"http_status":None,"duplicates":[],"pushed":[],"pending":[],"items":0,"direct":0,"review_count":0,"new":0,"status":"running","filtered_severity":0,"filtered_date":0,"filtered_keyword":0,"filtered_rule":0,"missing_date":0}
+        detail={"name":name,"adapter":adapter,"priority":priority,"http_status":None,"duplicates":[],"pushed":[],"pending":[],"items":0,"direct":0,"review_count":0,"new":0,"status":"running","filtered_severity":0,"filtered_date":0,"filtered_keyword":0,"filtered_rule":0,"missing_date":0,"filtered_history":0,"history_added":0}
         summary["details"].append(detail)
         if progress:progress(summary)
         if adapter != "rss":
@@ -211,6 +213,8 @@ def _collect_configured_sources(progress=None, sources=None, summary=None):
             if progress:progress(summary)
             continue
         try:
+            # Identify VulDB by its configured feed URL, independent of display name.
+            vuldb=is_vuldb_url(notes)
             # notes holds feed URL for RSS adapters.
             with Session(engine) as db:
                 credential=db.get(SourceCredential,source_id)
@@ -222,12 +226,23 @@ def _collect_configured_sources(progress=None, sources=None, summary=None):
                 item["from"]=name
                 from .core import record_raw_item, update_raw_item
                 raw_id=record_raw_item(item,source_type="RSS")
-                if item.get("severity")=="未知" and item.get("cve"):
+                if vuldb:
+                    hit=lookup_history(engine,item.get("cve"))
+                    if hit:
+                        detail["filtered_history"]+=1
+                        update_raw_item(raw_id,outcome=HISTORY_OUTCOME,reason=history_reason(hit))
+                        continue
+                # VulDB is handled entirely from its RSS and local history;
+                # no secondary NVD or page request for a VulDB entry.
+                if not vuldb and item.get("severity")=="未知" and item.get("cve"):
                     from .core import Vulnerability
                     with Session(engine) as check_db:
                         known=check_db.scalar(select(Vulnerability.id).where(Vulnerability.cve==item["cve"]))
                     if not known:item["severity"]=nvd_severity(item["cve"])
-                tier,matched,rejected=evaluate(item)
+                config=current_config()
+                tier,matched,rejected=evaluate(item,config)
+                if not vuldb:
+                    detail["history_added"]+=int(remember_unmatched(engine,item,config["keywords"]))
                 update_raw_item(raw_id,severity=item.get("severity"),
                                 outcome=("过滤："+rejected if rejected else ("直接处理" if tier=="direct" else "待人工审核")),
                                 reason=(rejected or matched or ""))
@@ -275,7 +290,7 @@ def _collect_configured_sources(progress=None, sources=None, summary=None):
                     detail["duplicates"].append({"title":item.get("title"),"cve":item.get("cve"),"reason":"已有记录或重复 CVE"})
                 if tier=="review":detail["pending"].append({"title":item.get("title"),"cve":item.get("cve")})
                 from .extra_cve_review import queue_secondary_cves
-                secondary=queue_secondary_cves(item)
+                secondary=queue_secondary_cves(item,skip_history=vuldb)
                 if secondary:
                     summary["review_count"]+=len(secondary)
                     detail["review_count"]+=len(secondary)

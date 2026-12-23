@@ -172,7 +172,9 @@ def _collect_script(script_id:int):
     if content_type=="article_review":content_type="article"
     result=run_script(code,content_type=content_type)
     from .core import Vulnerability, log_run
-    from .eligibility import evaluate
+    from .eligibility import evaluate, current_config
+    from .filtered_cve_history import (is_vuldb_url, lookup_history, remember_unmatched,
+        history_reason, HISTORY_OUTCOME)
     from .review import Review, has_unknown_pending_review, resolve_unknown_reviews
     from .worker import upsert
     from .legacy_notify import send_vulnerability
@@ -181,6 +183,8 @@ def _collect_script(script_id:int):
     direct=0
     review_count=0
     filtered=0
+    filtered_history=0
+    history_added=0
     notified=0
     notification_errors=[]
     duplicates=[]
@@ -195,12 +199,26 @@ def _collect_script(script_id:int):
         item={**item,"source":source}
         from .core import record_raw_item, update_raw_item
         raw_id=record_raw_item(item,source_type="Python",content_type=content_type,run_id=run_id)
-        if content_type=="vulnerability" and item.get("severity")=="未知" and item.get("cve"):
+        vuldb=content_type=="vulnerability" and is_vuldb_url(item.get("url"))
+        if vuldb:
+            hit=lookup_history(engine,item.get("cve"))
+            if hit:
+                filtered+=1
+                filtered_history+=1
+                update_raw_item(raw_id,outcome=HISTORY_OUTCOME,reason=history_reason(hit))
+                continue
+        if content_type=="vulnerability" and not vuldb and item.get("severity")=="未知" and item.get("cve"):
             from .collector import nvd_severity
             with Session(engine) as check_db:
                 known=check_db.scalar(select(Vulnerability.id).where(Vulnerability.cve==item["cve"]))
             if not known:item["severity"]=nvd_severity(item["cve"])
-        tier,keyword,rejected=evaluate(item) if content_type=="vulnerability" else ("article",None,None)
+        if content_type=="vulnerability":
+            config=current_config()
+            tier,keyword,rejected=evaluate(item,config)
+            if not vuldb:
+                history_added+=int(remember_unmatched(engine,item,config["keywords"]))
+        else:
+            tier,keyword,rejected="article",None,None
         update_raw_item(raw_id,severity=item.get("severity"),
                         outcome=("过滤："+rejected if rejected else ("安全文章" if tier=="article" else ("直接处理" if tier=="direct" else "待人工审核"))),
                         reason=(rejected or keyword or ""))
@@ -352,7 +370,7 @@ def _collect_script(script_id:int):
         if tier=="review":pending.append({"title":item["title"],"cve":item["cve"]})
         if content_type=="vulnerability":
             from .extra_cve_review import queue_secondary_cves
-            secondary=queue_secondary_cves(normalized)
+            secondary=queue_secondary_cves(normalized,skip_history=vuldb)
             review_count+=len(secondary)
             pending.extend({"title":x["title"],"cve":x["cve"]} for x in secondary)
 
@@ -375,6 +393,7 @@ def _collect_script(script_id:int):
                 notification_errors.append(str(exc)[:160])
     return {"code":0,"data":{"inserted":inserted,"count":result["count"],
             "direct":direct,"review_count":review_count,"filtered":filtered,"content_type":content_type,
+            "filtered_history":filtered_history,"history_added":history_added,
             "notifications":notified,"notification_errors":notification_errors,
             "duplicates":duplicates,"pushed":pushed,"pending":pending,"events":events,
             "article_time_window_hours":article_window_hours if content_type in ("article","article_review") else None,
