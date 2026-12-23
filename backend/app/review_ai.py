@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import Integer, String, Text, DateTime, ForeignKey, select, inspect, text
+from sqlalchemy import Integer, String, Text, DateTime, ForeignKey, select, inspect, text, func, or_
 from sqlalchemy.orm import Mapped, mapped_column, Session
 
 from .core import Base, engine, auth, Vulnerability
@@ -123,6 +123,59 @@ OFFICIAL_HOSTS=(
 )
 GRADE_EN={"CRITICAL":"严重","HIGH":"高危","MEDIUM":"中危",
           "MODERATE":"中危","LOW":"低危"}
+
+
+def verified_saved_grade(result,cve):
+    """Use only stored evidence that the verifier actually accepted for this CVE."""
+    from urllib.parse import urlsplit
+    code=str(cve or "").strip().upper()
+    if not result or not CVE_PATTERN.fullmatch(code) or str(result.cve or "").strip().upper()!=code:
+        return None
+    if result.severity not in ("严重","高危","中危","低危"):
+        return None
+    try:
+        parsed=urlsplit(result.evidence_url or "")
+        if (parsed.scheme!="https" or parsed.hostname not in OFFICIAL_HOSTS or
+            parsed.username or parsed.password or parsed.port not in (None,443)):
+            return None
+    except ValueError:
+        return None
+    reason=(result.verification or "").strip()
+    scored=re.fullmatch(r"(NVD 官方 CVSS|官方公告 CVSS) (10(?:\.0+)?|[0-9](?:\.[0-9]+)?)",reason)
+    if scored:
+        score=float(scored.group(2))
+        if scored.group(1)=="NVD 官方 CVSS" and (
+            parsed.hostname!="nvd.nist.gov" or parsed.path.rstrip("/").upper()!=("/VULN/DETAIL/"+code)
+        ):
+            return None
+        return result.severity if _grade(score)==result.severity else None
+    if reason=="厂商官方公告明确标注等级":
+        return result.severity
+    return None
+
+
+def repair_verified_review_severities():
+    """Restore historical verified grades erased by later unknown-source refreshes.
+
+    Only update unknown severity in pending/queued reviews. Do not change any
+    approval, delivery flag, AI result or known manually entered severity.
+    """
+    with Session(engine) as db:
+        rows=db.execute(select(Vulnerability,ReviewAIResult)
+            .join(Review,Review.vulnerability_id==Vulnerability.id)
+            .join(ReviewAIResult,ReviewAIResult.vulnerability_id==Vulnerability.id)
+            .where(Review.status.in_(("pending","queued")),
+                Vulnerability.content_type=="vulnerability",
+                or_(Vulnerability.severity.is_(None),
+                    func.trim(Vulnerability.severity).in_(("","未知"))))).all()
+        repaired=0
+        for vuln,result in rows:
+            grade=verified_saved_grade(result,vuln.cve)
+            if grade:
+                vuln.severity=grade
+                repaired+=1
+        db.commit()
+        return repaired
 
 
 def _verified_official_advisory(cve,url,claimed):
@@ -385,3 +438,4 @@ def review_ai_results():
             "evidence_url":row.evidence_url,"verification":row.verification,
             "last_updated":row.last_updated or "",
             "created_at":row.created_at} for row in records}}
+

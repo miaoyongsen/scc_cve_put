@@ -65,6 +65,18 @@ def upsert(db: Session, item: dict, enable_cve_filter: bool):
     if manually_completed:
         cve = existing.cve
         severity = existing.severity
+    # A source's unknown grade is not new evidence. Preserve a separately
+    # verified AI grade for the exact CVE, without freezing a manual or later
+    # known source grade, or transferring a grade to a different CVE.
+    elif (severity or "").strip() in ("","未知") and (
+        (cve or "").strip().upper()==(existing.cve or "").strip().upper()
+    ):
+        from .review_ai import ReviewAIResult, verified_saved_grade
+        result=db.scalar(select(ReviewAIResult).where(
+            ReviewAIResult.vulnerability_id==existing.id))
+        verified=verified_saved_grade(result,cve)
+        if verified:
+            severity=existing.severity if existing.severity in ("严重","高危","中危","低危") else verified
     old_tags = json.loads(existing.tags or "[]")
     changed = existing.severity != severity or not same_strings(old_tags, tags)
     should_notify = changed
@@ -104,3 +116,4 @@ def collect_once(adapters, config, notify):
                 log.exception("Source %s failed",source)
     finally:
         _lock.release()
+

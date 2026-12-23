@@ -103,6 +103,13 @@ async def lifespan(app):
         if removed:log.info("Removed %d old collection run histories",removed)
     except Exception:
         log.exception("Could not apply collection run retention at startup")
+    # Repair older review records before any collectors or delivery workers start.
+    try:
+        from .review_ai import repair_verified_review_severities
+        repaired=repair_verified_review_severities()
+        if repaired:log.info("Restored verified AI severity for %d CVE review records",repaired)
+    except Exception:
+        log.exception("Failed to restore historical verified review severities")
     _archive_thread=threading.Thread(target=archive_loop,name="sqlite-log-archiver",daemon=True)
     _archive_thread.start()
     start_monitor()
@@ -125,3 +132,4 @@ async def lifespan(app):
         _changed.set()
         if _thread:_thread.join(timeout=5)
         if _archive_thread:_archive_thread.join(timeout=5)
+
