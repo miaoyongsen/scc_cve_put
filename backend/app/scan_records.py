@@ -25,7 +25,7 @@ HEADERS = ("#", "Category", "Severity", "Status", "CVE", "Finding Name",
            "Plugin Output", "Source", "Owner")
 DISPLAY_HEADERS = ("漏扫月份", "漏扫类型") + HEADERS
 LABELS = {normalize_header(h): h for h in HEADERS[1:]}
-LABELS.update({"no": "#", "number": "#", "recommendations": "Recommendation",
+LABELS.update({"recommendations": "Recommendation",
                "historicalappearances": HEADERS[6], "historicalappearancecount": HEADERS[6]})
 
 
@@ -86,7 +86,7 @@ def parse_rows(rows):
         if not columns:
             if n > 30:
                 break
-            labels = ["#" if str(v).strip() == "#" else LABELS.get(normalize_header(v)) for v in row]
+            labels = [LABELS.get(normalize_header(v)) for v in row]
             if "Finding Name" not in labels or "Affected Hosts" not in labels:
                 continue
             for i, label in enumerate(labels):
@@ -136,7 +136,7 @@ def list_records(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le
         total = db.scalar(select(func.count()).select_from(ScanRecord))
         query = select(ScanRecord).order_by(ScanRecord.id.desc()).offset((page-1)*page_size).limit(page_size)
         return {"headers": DISPLAY_HEADERS, "total": total,
-                "items": [dict(r.fields, id=r.id) for r in db.scalars(query)]}
+                "items": [{**r.fields, "id": r.id, "#": r.id} for r in db.scalars(query)]}
 
 
 @router.get("/export")
@@ -155,10 +155,13 @@ def export_records():
         header.append(cell)
     sheet.append(header)
     with Session(engine) as db:
-        query = select(ScanRecord.fields).order_by(ScanRecord.id).execution_options(yield_per=200)
-        for fields in db.scalars(query):
+        query = select(ScanRecord.id, ScanRecord.fields).order_by(ScanRecord.id).execution_options(yield_per=200)
+        for record_id, fields in db.execute(query):
             row = []
             for h in DISPLAY_HEADERS:
+                if h == "#":
+                    row.append(record_id)
+                    continue
                 cell = WriteOnlyCell(sheet, value=fields.get(h, ""))
                 cell.data_type = "s"  # Preserve formula-like plugin output as plain text.
                 row.append(cell)

@@ -21,7 +21,9 @@ def test_scan_import_and_export(monkeypatch):
     book.active.append(scans.HEADERS)
     fields = [str(i) for i in range(16)]
     fields[13] = "日志\n" + "x" * 16000
+    fields[0] = "999"
     book.active.append(fields)
+    book.active.append(["1000"])  # A source number alone is not a finding.
     second = book.create_sheet("报告")
     second.append(["Affected Hosts", "Finding Name", "Historical Appearances"])
     second.append(["server", "=literal", 3])
@@ -46,8 +48,10 @@ def test_scan_import_and_export(monkeypatch):
     assert page["items"][0]["漏扫月份"] == "2025-12"
     assert page["items"][0]["漏扫类型"] == "外网"
     assert page["total"] == 2
+    assert page["items"][0]["#"] == 2
+    assert client.get(url, params={"page_size": 1, "page": 2}).json()["items"][0]["#"] == 1
     assert page["items"][0]["Historical Appearance"] == "3"
     sheet = load_workbook(BytesIO(client.get(url + "/export").content)).active
-    assert list(sheet.values)[:2] == [scans.DISPLAY_HEADERS, ("2026-01", "内网") + tuple(fields)]
-    assert list(sheet.values)[2][:2] == ("2025-12", "外网")
+    assert list(sheet.values)[:2] == [scans.DISPLAY_HEADERS, ("2026-01", "内网", 1) + tuple(fields[1:])]
+    assert list(sheet.values)[2][:3] == ("2025-12", "外网", 2)
     assert sheet["H3"].data_type == "s" and sheet["H3"].value == "=literal"
