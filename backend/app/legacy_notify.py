@@ -9,18 +9,28 @@ from .notifications import send_wecom_markdown
 def dash(value):
     return str(value) if value else "-"
 
+DISPLAY_ZONE = timezone(timedelta(hours=8))
+
+
 def disclosure_for_wecom(value):
-    """Use the collection parser's UTC default, preserving date-only precision."""
-    from .core import _disclosure_timestamp
+    """Preserve the source clock if conversion would put disclosure in the future."""
+    from email.utils import parsedate_to_datetime
     raw = str(value or "").strip()
+    if not raw:
+        return "-"
     try:
-        stamp = _disclosure_timestamp(raw)
-        if stamp is None:
-            return "-"
+        try:
+            source = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            source = parsedate_to_datetime(raw)
         if len(raw) == 10 and raw[4] == raw[7] == "-":
             return raw
-        return datetime.fromtimestamp(stamp, timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
-    except (OverflowError, OSError, ValueError):
+        if source.tzinfo is None:
+            source = source.replace(tzinfo=timezone.utc)
+        converted = source.astimezone(DISPLAY_ZONE)
+        display = source if converted > datetime.now(DISPLAY_ZONE) else converted
+        return display.strftime("%Y-%m-%d %H:%M:%S")
+    except (OverflowError, OSError, ValueError, TypeError, IndexError):
         return "-"
 
 
@@ -43,10 +53,11 @@ def format_wecom(item):
     template=re.sub(r"(?:\\)+n", "\n", template)
     if not is_article:
         fields["disclosure"] = disclosure_for_wecom(fields["disclosure"])
+        template = template.replace("披露时间（北京时间）", "披露时间")
         if "{disclosure}" not in template:
-            template = template.rstrip() + "\n> **披露时间（北京时间）**：{disclosure}"
+            template = template.rstrip() + "\n> **披露时间**：{disclosure}"
         else:
-            template = template.replace("**披露日期**：{disclosure}", "**披露时间（北京时间）**：{disclosure}")
+            template = template.replace("**披露日期**：{disclosure}", "**披露时间**：{disclosure}")
     if is_article and not fields["url"]:
         # Do not generate a broken [查看原文](-) link for a confirmed URL-less article.
         template=re.sub(r"(?:!)?\[([^\]\n]+)\]\(\s*\{url\}\s*\)", "未提供链接", template)

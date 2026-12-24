@@ -18,7 +18,7 @@ class PushConfig(Base):
     quiet_start:Mapped[str]=mapped_column(String(5),default="")
     quiet_end:Mapped[str]=mapped_column(String(5),default="")
     dedup_hours:Mapped[int]=mapped_column(Integer,default=0)
-    message_template:Mapped[str]=mapped_column(String(8000),default="## WatchVuln 漏洞情报\\n> **标题**：{title}\\n> **CVE**：{cve}\\n> **等级**：{severity}\\n> **来源**：{source}\\n> **披露时间（北京时间）**：{disclosure}\\n> **原始数据**：[查看原文]({url})")
+    message_template:Mapped[str]=mapped_column(String(8000),default="## WatchVuln 漏洞情报\\n> **标题**：{title}\\n> **CVE**：{cve}\\n> **等级**：{severity}\\n> **来源**：{source}\\n> **披露时间**：{disclosure}\\n> **原始数据**：[查看原文]({url})")
     article_template:Mapped[str]=mapped_column(String(8000),default="## WatchVuln 安全文章\\n> **标题**：{title}\\n> **CVE**：{cve}\\n> **危害等级**：{severity}\\n> **来源**：{source}\\n> **采集时间**：{disclosure}\\n> **原始数据**：[查看原文]({url})")
 Base.metadata.create_all(engine)
 from sqlalchemy import inspect, text
@@ -53,10 +53,10 @@ class PushInput(BaseModel):
     quiet_start:str=""
     quiet_end:str=""
     dedup_hours:int=0
-    message_template:str="## WatchVuln 漏洞情报\\n> **标题**：{title}\\n> **CVE**：{cve}\\n> **等级**：{severity}\\n> **来源**：{source}\\n> **披露时间（北京时间）**：{disclosure}\\n> **原始数据**：[查看原文]({url})"
+    message_template:str="## WatchVuln 漏洞情报\\n> **标题**：{title}\\n> **CVE**：{cve}\\n> **等级**：{severity}\\n> **来源**：{source}\\n> **披露时间**：{disclosure}\\n> **原始数据**：[查看原文]({url})"
 
 
-DEFAULT_TEMPLATE="## WatchVuln 漏洞情报\\n> **标题**：{title}\\n> **CVE**：{cve}\\n> **等级**：{severity}\\n> **来源**：{source}\\n> **披露时间（北京时间）**：{disclosure}\\n> **原始数据**：[查看原文]({url})"
+DEFAULT_TEMPLATE="## WatchVuln 漏洞情报\\n> **标题**：{title}\\n> **CVE**：{cve}\\n> **等级**：{severity}\\n> **来源**：{source}\\n> **披露时间**：{disclosure}\\n> **原始数据**：[查看原文]({url})"
 
 def current():
     with Session(engine) as db:
