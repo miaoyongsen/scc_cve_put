@@ -115,19 +115,19 @@ def test_delayed_push_coalesces_staggered_requests_without_sending_early(db,monk
     sent=[]
     monkeypatch.setattr(bulk,"send_wecom_markdown",lambda body,url=None:sent.append(body) or True)
     bulk._stop.clear()
-    for vid,seconds in enumerate((0,18,55,80),1):
+    for vid,seconds in enumerate((0,18,600,610),1):
         now=start+timedelta(seconds=seconds)
         bulk.schedule_bulk_push(bulk.BulkPushRequest(ids=[vid]))
-    for seconds in (0,10,20,50):
+    for seconds in (0,10,20,60,590):
         now=start+bulk.DELAY+timedelta(seconds=seconds)
         bulk.process_due()
         assert not sent
-    now=start+bulk.DELAY+timedelta(seconds=60)
+    now=start+bulk.DELAY+timedelta(seconds=600)
     bulk.process_due()
     assert len(sent)==1 and "情报数量**：3 条" in sent[0]
     assert all(sent[0].count(item["cve"])==1 for item in items[:3])
     assert items[3]["cve"] not in sent[0]
-    now=start+bulk.DELAY+timedelta(seconds=80)
+    now=start+bulk.DELAY+timedelta(seconds=610)
     bulk.process_due()
     bulk.process_due()
     assert len(sent)==2 and items[3]["cve"] in sent[1]

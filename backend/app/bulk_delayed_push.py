@@ -18,7 +18,7 @@ _wake=threading.Event()
 _worker=None
 _run_lock=threading.Lock()
 DELAY=timedelta(hours=1)
-MERGE_WINDOW=timedelta(seconds=60)
+MERGE_WINDOW=timedelta(minutes=10)
 
 
 def utcnow():
