@@ -2,6 +2,7 @@
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
+from typing import Literal
 from zipfile import ZipFile
 
 import xlrd
@@ -22,6 +23,7 @@ HEADERS = ("#", "Category", "Severity", "Status", "CVE", "Finding Name",
            "Historical Appearance", "First Discovery", "Days Outstanding",
            "Description", "Recommendation", "Affected Hosts", "Affected Ports",
            "Plugin Output", "Source", "Owner")
+DISPLAY_HEADERS = ("漏扫月份", "漏扫类型") + HEADERS
 LABELS = {normalize_header(h): h for h in HEADERS[1:]}
 LABELS.update({"no": "#", "number": "#", "recommendations": "Recommendation",
                "historicalappearances": HEADERS[6], "historicalappearancecount": HEADERS[6]})
@@ -104,7 +106,12 @@ def parse_rows(rows):
 
 
 @router.post("/import")
-def import_records(file: UploadFile = File(...), sheet_name: str = Form("")):
+def import_records(
+    file: UploadFile = File(...),
+    sheet_name: str = Form(""),
+    scan_month: str = Form(..., pattern=r"^[1-9][0-9]{3}-(0[1-9]|1[0-2])$"),
+    scan_type: Literal["内网", "外网"] = Form(...),
+):
     if Path(file.filename or "").suffix.lower() not in (".xlsx", ".xlsm", ".xls"):
         raise HTTPException(415, "请选择 .xlsx、.xls 或 .xlsm 文件")
     data = file.file.read(MAX_BYTES + 1)
@@ -116,6 +123,8 @@ def import_records(file: UploadFile = File(...), sheet_name: str = Form("")):
         raise
     except Exception as exc:
         raise HTTPException(422, "无法读取 Excel，请检查文件格式或是否加密") from exc
+    for record in records:
+        record["fields"].update({"漏扫月份": scan_month, "漏扫类型": scan_type})
     with Session(engine) as db, db.begin():
         db.execute(insert(ScanRecord), records)
     return {"sheet": title, "count": len(records)}
@@ -126,7 +135,7 @@ def list_records(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le
     with Session(engine) as db:
         total = db.scalar(select(func.count()).select_from(ScanRecord))
         query = select(ScanRecord).order_by(ScanRecord.id.desc()).offset((page-1)*page_size).limit(page_size)
-        return {"headers": HEADERS, "total": total,
+        return {"headers": DISPLAY_HEADERS, "total": total,
                 "items": [dict(r.fields, id=r.id) for r in db.scalars(query)]}
 
 
@@ -134,10 +143,12 @@ def list_records(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le
 def export_records():
     book = Workbook(write_only=True)
     sheet = book.create_sheet("漏扫记录")
-    sheet.freeze_panes = "B2"
+    sheet.freeze_panes = "D2"
     header = []
-    for i, h in enumerate(HEADERS, 1):
-        sheet.column_dimensions[get_column_letter(i)].width = 42 if i in (6, 10, 11, 12, 14) else 23
+    for i, h in enumerate(DISPLAY_HEADERS, 1):
+        sheet.column_dimensions[get_column_letter(i)].width = (
+            42 if h in ("Finding Name", "Description", "Recommendation", "Affected Hosts", "Plugin Output") else 23
+        )
         cell = WriteOnlyCell(sheet, value=h)
         cell.font = Font(bold=True, color="FFFFFF")
         cell.fill = PatternFill("solid", fgColor="24476A")
@@ -147,7 +158,7 @@ def export_records():
         query = select(ScanRecord.fields).order_by(ScanRecord.id).execution_options(yield_per=200)
         for fields in db.scalars(query):
             row = []
-            for h in HEADERS:
+            for h in DISPLAY_HEADERS:
                 cell = WriteOnlyCell(sheet, value=fields.get(h, ""))
                 cell.data_type = "s"  # Preserve formula-like plugin output as plain text.
                 row.append(cell)

@@ -17,14 +17,26 @@
     :mask-closable="!saving" :closable="!saving" :close-on-esc="!saving">
     <n-space vertical :size="14">
       <input type="file" accept=".xls,.xlsx,.xlsm" :disabled="saving" @change="selectFile"/>
+      <div class="batch">
+        <div>漏扫月份（必填）
+          <n-date-picker v-model:formatted-value="month" type="month" format="yyyy年MM月"
+            value-format="yyyy-MM" placeholder="请选择年月" :disabled="saving" clearable/>
+        </div>
+        <div>漏扫类型（必填）
+          <n-radio-group v-model:value="scanType" :disabled="saving" name="scan-type">
+            <n-radio-button value="内网">内网</n-radio-button>
+            <n-radio-button value="外网">外网</n-radio-button>
+          </n-radio-group>
+        </div>
+      </div>
       <label>工作表名（选填）
         <n-input v-model:value="sheet" :disabled="saving" placeholder="留空读取第一张工作表" clearable/>
       </label>
-      <n-text depth="3">支持 .xls、.xlsx、.xlsm，最大 20 MB。填写后须与 Excel 底部标签完全一致，找不到将取消导入。每次导入都会追加记录。</n-text>
+      <n-text depth="3">支持 .xls、.xlsx、.xlsm，最大 20 MB。填写后须与 Excel 底部标签完全一致，找不到将取消导入。整批记录使用所选月份和类型，追加到现有记录。</n-text>
       <n-alert v-if="error" type="error">{{ error }}</n-alert>
       <n-space justify="end">
         <n-button :disabled="saving" @click="visible=false">取消</n-button>
-        <n-button type="primary" :disabled="!file" :loading="saving" @click="upload">确认导入</n-button>
+        <n-button type="primary" :disabled="!file || !month || !scanType" :loading="saving" @click="upload">确认导入</n-button>
       </n-space>
     </n-space>
   </n-modal>
@@ -32,12 +44,13 @@
 
 <script setup>
 import { onMounted, ref } from 'vue'
-import { NAlert, NButton, NCard, NDataTable, NInput, NModal, NPagination, NSpace, NText, useMessage } from 'naive-ui'
+import { NAlert, NButton, NCard, NDataTable, NDatePicker, NRadioButton, NRadioGroup, NInput, NModal, NPagination, NSpace, NText, useMessage } from 'naive-ui'
 import { scanRecords, importScanRecords, exportScanRecords } from '../api'
 
 const message = useMessage()
 const page = ref(1), total = ref(0), rows = ref([]), columns = ref([])
 const busy = ref(false), exporting = ref(false), visible = ref(false), saving = ref(false)
+const month = ref(null), scanType = ref(null)
 const file = ref(null), sheet = ref(''), error = ref('')
 
 async function load(target) {
@@ -45,8 +58,8 @@ async function load(target) {
   try {
     const data = await scanRecords(target)
     columns.value = data.headers.map(title => ({
-      key: title, title, fixed: title === '#' ? 'left' : undefined,
-      width: title === '#' ? 80 : ['Finding Name','Description','Recommendation','Plugin Output','Affected Hosts'].includes(title) ? 320 : 190,
+      key: title, title, fixed: ['漏扫月份', '漏扫类型', '#'].includes(title) ? 'left' : undefined,
+      width: title === '#' ? 64 : title === '漏扫月份' ? 110 : title === '漏扫类型' ? 96 : ['Finding Name','Description','Recommendation','Plugin Output','Affected Hosts'].includes(title) ? 320 : 190,
       ellipsis: { tooltip: { style: 'max-width:min(660px,80vw);max-height:55vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere' } }
     }))
     rows.value = data.items
@@ -59,6 +72,7 @@ async function load(target) {
   }
 }
 function openImport() {
+  month.value = scanType.value = null
   file.value = null
   sheet.value = error.value = ''
   visible.value = true
@@ -70,6 +84,8 @@ function selectFile(event) {
 async function upload() {
   const form = new FormData()
   form.append('file', file.value)
+  form.append('scan_month', month.value)
+  form.append('scan_type', scanType.value)
   form.append('sheet_name', sheet.value)
   saving.value = true
   try {
@@ -78,7 +94,8 @@ async function upload() {
     message.success('已从「' + result.sheet + '」导入 ' + result.count + ' 条记录')
     await load(1)
   } catch (e) {
-    error.value = e.response?.data?.detail || '未收到导入结果，请刷新核对后再试'
+    const detail = e.response?.data?.detail
+    error.value = Array.isArray(detail) ? '请选择有效的漏扫月份和漏扫类型' : detail || '未收到导入结果，请刷新核对后再试'
   } finally {
     saving.value = false
   }
@@ -101,6 +118,8 @@ onMounted(() => load(1))
 </script>
 
 <style scoped>
+.batch { display:flex; gap:18px; flex-wrap:wrap }
+.batch > div { display:grid; gap:6px }
 .pager { display:flex; justify-content:space-between; align-items:center; margin-top:16px; flex-wrap:wrap; gap:10px }
 input { max-width:100% }
 </style>

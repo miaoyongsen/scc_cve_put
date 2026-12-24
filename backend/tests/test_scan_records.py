@@ -30,18 +30,24 @@ def test_scan_import_and_export(monkeypatch):
     buffer = BytesIO()
     book.save(buffer)
 
-    def upload(name):
+    def upload(name, month="2026-01", scope="内网"):
         return client.post(url + "/import", files={"file": ("test.xlsx", buffer.getvalue())},
-                           data={"sheet_name": name})
+                           data={"sheet_name": name, "scan_month": month, "scan_type": scope})
 
+    for month, scope in [("", "内网"), ("2026-13", "外网"), ("2026-01", ""), ("2026-01", "其他")]:
+        assert upload("", month, scope).status_code == 422
     assert upload("").json() == {"sheet": "Sheet", "count": 1}
     for name in ["sheet", "不存在", "空白"]:
         assert upload(name).status_code == 422
     assert client.get(url).json()["total"] == 1
-    assert upload("报告").json()["count"] == 1
+    assert upload("报告", "2025-12", "外网").json()["count"] == 1
     page = client.get(url, params={"page_size": 1}).json()
+    assert page["headers"][:3] == ["漏扫月份", "漏扫类型", "#"]
+    assert page["items"][0]["漏扫月份"] == "2025-12"
+    assert page["items"][0]["漏扫类型"] == "外网"
     assert page["total"] == 2
     assert page["items"][0]["Historical Appearance"] == "3"
     sheet = load_workbook(BytesIO(client.get(url + "/export").content)).active
-    assert list(sheet.values)[:2] == [scans.HEADERS, tuple(fields)]
-    assert sheet["F3"].data_type == "s" and sheet["F3"].value == "=literal"
+    assert list(sheet.values)[:2] == [scans.DISPLAY_HEADERS, ("2026-01", "内网") + tuple(fields)]
+    assert list(sheet.values)[2][:2] == ("2025-12", "外网")
+    assert sheet["H3"].data_type == "s" and sheet["H3"].value == "=literal"
