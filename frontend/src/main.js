@@ -37,6 +37,7 @@ const router = createRouter({history:createWebHistory(),routes:[
 {path:'/ai-settings',component:AISettings},
 {path:'/skill-settings',component:SkillSettings},
 {path:'/msoc-logs',component:MSOCLogs},
+{path:'/msoc-receipts',component:()=>import('./views/MSOCReceipts.vue')},
 {path:'/msoc-push-settings',component:MSOCPushSettings},
 {path:'/mail-tasks',component:MailTasks},
 {path:'/managed-vulnerabilities',component:ManagedVulnerabilities},

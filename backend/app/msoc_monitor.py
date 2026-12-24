@@ -1002,3 +1002,15 @@ def get_log_detail(month: str, record_id: int):
         if row is None:
             raise HTTPException(404, "MSOC 日志不存在")
         return {"code": 0, "data": _delivery_dict(row)}
+
+
+@router.get("/receipt-logs")
+def receipt_logs(
+    backup: int = Query(0, ge=0, le=5),
+    limit: int = Query(100, ge=1, le=1000),
+    q: str = Query("", max_length=200),
+    failed: bool = False,
+):
+    from .msoc_receipts import read_receipts
+
+    return {"data": read_receipts(_config().db_path, backup, limit, q, failed)}

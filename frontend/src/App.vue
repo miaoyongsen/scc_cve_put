@@ -56,6 +56,7 @@ const groups = [
   ] },
   { key: 'msoc', label: 'MSOC推送', children: [
     { label: 'MSOC日志', path: '/msoc-logs' },
+    { label: 'MSOC接收日志', path: '/msoc-receipts' },
     { label: 'MSOC推送配置', path: '/msoc-push-settings' }
   ] },
   { key: 'mail', label: '邮件推送', children: [
