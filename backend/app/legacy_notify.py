@@ -1,5 +1,6 @@
 """Exact original Go WatchVuln markdown message layout."""
 import html
+from datetime import datetime, timedelta, timezone
 import smtplib
 import os
 from email.message import EmailMessage
@@ -7,6 +8,21 @@ from .notifications import send_wecom_markdown
 
 def dash(value):
     return str(value) if value else "-"
+
+def disclosure_for_wecom(value):
+    """Use the collection parser's UTC default, preserving date-only precision."""
+    from .core import _disclosure_timestamp
+    raw = str(value or "").strip()
+    try:
+        stamp = _disclosure_timestamp(raw)
+        if stamp is None:
+            return "-"
+        if len(raw) == 10 and raw[4] == raw[7] == "-":
+            return raw
+        return datetime.fromtimestamp(stamp, timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
+    except (OverflowError, OSError, ValueError):
+        return "-"
+
 
 def format_wecom(item):
     """Render the UI-managed template with a fixed, safe placeholder set."""
@@ -25,6 +41,12 @@ def format_wecom(item):
     if not fields["url"] and isinstance(refs,list) and refs:fields["url"]=refs[0]
     # Convert literal \n (including double-escaped forms) into real line breaks.
     template=re.sub(r"(?:\\)+n", "\n", template)
+    if not is_article:
+        fields["disclosure"] = disclosure_for_wecom(fields["disclosure"])
+        if "{disclosure}" not in template:
+            template = template.rstrip() + "\n> **披露时间（北京时间）**：{disclosure}"
+        else:
+            template = template.replace("**披露日期**：{disclosure}", "**披露时间（北京时间）**：{disclosure}")
     if is_article and not fields["url"]:
         # Do not generate a broken [查看原文](-) link for a confirmed URL-less article.
         template=re.sub(r"(?:!)?\[([^\]\n]+)\]\(\s*\{url\}\s*\)", "未提供链接", template)

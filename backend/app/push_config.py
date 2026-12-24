@@ -18,7 +18,7 @@ class PushConfig(Base):
     quiet_start:Mapped[str]=mapped_column(String(5),default="")
     quiet_end:Mapped[str]=mapped_column(String(5),default="")
     dedup_hours:Mapped[int]=mapped_column(Integer,default=0)
-    message_template:Mapped[str]=mapped_column(String(8000),default="## WatchVuln 漏洞情报\\n> **标题**：{title}\\n> **CVE**：{cve}\\n> **等级**：{severity}\\n> **来源**：{source}\\n> **披露日期**：{disclosure}\\n> **原始数据**：[查看原文]({url})")
+    message_template:Mapped[str]=mapped_column(String(8000),default="## WatchVuln 漏洞情报\\n> **标题**：{title}\\n> **CVE**：{cve}\\n> **等级**：{severity}\\n> **来源**：{source}\\n> **披露时间（北京时间）**：{disclosure}\\n> **原始数据**：[查看原文]({url})")
     article_template:Mapped[str]=mapped_column(String(8000),default="## WatchVuln 安全文章\\n> **标题**：{title}\\n> **CVE**：{cve}\\n> **危害等级**：{severity}\\n> **来源**：{source}\\n> **采集时间**：{disclosure}\\n> **原始数据**：[查看原文]({url})")
 Base.metadata.create_all(engine)
 from sqlalchemy import inspect, text
@@ -53,10 +53,10 @@ class PushInput(BaseModel):
     quiet_start:str=""
     quiet_end:str=""
     dedup_hours:int=0
-    message_template:str="## WatchVuln 漏洞情报\\n> **标题**：{title}\\n> **CVE**：{cve}\\n> **等级**：{severity}\\n> **来源**：{source}\\n> **披露日期**：{disclosure}\\n> **原始数据**：[查看原文]({url})"
+    message_template:str="## WatchVuln 漏洞情报\\n> **标题**：{title}\\n> **CVE**：{cve}\\n> **等级**：{severity}\\n> **来源**：{source}\\n> **披露时间（北京时间）**：{disclosure}\\n> **原始数据**：[查看原文]({url})"
 
 
-DEFAULT_TEMPLATE="## WatchVuln 漏洞情报\\n> **标题**：{title}\\n> **CVE**：{cve}\\n> **等级**：{severity}\\n> **来源**：{source}\\n> **披露日期**：{disclosure}\\n> **原始数据**：[查看原文]({url})"
+DEFAULT_TEMPLATE="## WatchVuln 漏洞情报\\n> **标题**：{title}\\n> **CVE**：{cve}\\n> **等级**：{severity}\\n> **来源**：{source}\\n> **披露时间（北京时间）**：{disclosure}\\n> **原始数据**：[查看原文]({url})"
 
 def current():
     with Session(engine) as db:
@@ -122,7 +122,7 @@ def test_push():
         raise HTTPException(422,"请先启用并保存企业微信 Webhook")
     try:
         from .legacy_notify import format_wecom
-        ok=send_wecom_markdown(format_wecom({"title":"推送模板测试","cve":"CVE-2026-12345","severity":"高危","from":"测试来源","disclosure":"2026-10-26","description":"这是一条模板预览测试消息","solutions":"请按官方公告修复","url":"https://example.com"}),url=c["wecom_webhook"])
+        ok=send_wecom_markdown(format_wecom({"title":"推送模板测试","cve":"CVE-2026-12345","severity":"高危","from":"测试来源","disclosure":"2026-10-26T01:30:00Z","description":"这是一条模板预览测试消息","solutions":"请按官方公告修复","url":"https://example.com"}),url=c["wecom_webhook"])
     except Exception as exc:
         raise HTTPException(502,str(exc)[:200])
     return {"code":0,"data":{"success":ok}}
