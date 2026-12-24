@@ -23,7 +23,7 @@
       <n-button type="info" :disabled="!manualCveReady" :loading="manualSending" @click="manualPush('queue')">等待下次推送</n-button>
     </n-space>
   </n-space>
-</n-modal><n-modal v-model:show="showReviews" preset="card" title="人工审核与待推送队列" class="review-modal" style="width:98vw;max-width:98vw;max-height:92vh;overflow-y:auto;box-sizing:border-box"><n-space align="center" style="margin-bottom:14px;flex-wrap:wrap"><n-input v-model:value="reviewSearch" @update:value="changeReviewSearch" clearable placeholder="搜索漏洞标题 / CVE / 命中关键词 / 来源" style="width:min(420px,65vw)"/><n-select v-model:value="reviewStatusFilter" :options="reviewStatusOptions" style="width:160px" @update:value="changeReviewStatusFilter"/><n-select v-model:value="reviewSeverityFilter" :options="reviewSeverityFilterOptions" style="width:150px" @update:value="changeReviewStatusFilter"/><n-select v-model:value="reviewAiStatusFilter" :options="reviewAiStatusOptions" style="width:145px" @update:value="changeReviewStatusFilter"/><n-select v-model:value="reviewAiSeverityFilter" :options="reviewAiSeverityOptions" style="width:170px" @update:value="changeReviewStatusFilter"/><n-text depth="3">找到 {{reviewPagination.itemCount}} 条 · 待审核 {{pendingReviewCount}} · 等待发送 {{queuedReviewCount}} · 已记录 {{recordedReviewCount}} · 已忽略 {{rejectedReviewCount}}</n-text><n-button type="primary" :disabled="!eligibleReviewCount || reviewMutationBusy" :loading="approvingReviews" @click="approveSelectedReviews">批量确认推送（{{eligibleReviewCount}}）</n-button><n-button type="primary" :disabled="!checkedReviewIds.length || reviewMutationBusy || reviewAiRunning" :loading="reviewAiRunning" @click="startReviewAi">批量 AI 研判（{{checkedReviewIds.length}}）</n-button><n-button type="info" :disabled="!checkedReviewIds.length || reviewMutationBusy" :loading="recordingReviews" @click="recordSelectedReviews">批量记录（{{checkedReviewIds.length}}）· 不推送</n-button><n-button type="error" :disabled="!checkedReviewIds.length || reviewMutationBusy" :loading="deletingReviews" @click="deleteSelectedReviews">批量删除（{{checkedReviewIds.length}}）</n-button></n-space><n-alert type="warning" style="margin-bottom:12px">确认推送不会立即发送企业微信，下一次正常采集时合并推送；点击「忽略」只改变审核状态，不删除情报，仍可通过「已忽略」筛选查看处理时间并复盘。只有「删除」才会移除原始记录。</n-alert><div ref="reviewTableScroll" class="review-table-scroll"><n-data-table remote :loading="reviewLoading" v-model:checked-row-keys="checkedReviewIds" :row-key="row=>row.id" :columns="reviewColumns" :data="pending" :pagination="reviewPagination" @update:page-size="changeReviewPageSize" @update:page="changeReviewPage" :max-height="550" :scroll-x="2320" :single-line="false" size="small"/></div></n-modal><n-modal v-model:show="showReviewAiProgress" preset="card" title="批量 AI 等级核验" style="width:min(580px,95vw)" :mask-closable="!reviewAiRunning">
+</n-modal><n-modal v-model:show="showReviews" preset="card" title="人工审核与待推送队列" class="review-modal" style="width:98vw;max-width:98vw;max-height:92vh;overflow-y:auto;box-sizing:border-box"><n-space align="center" style="margin-bottom:14px;flex-wrap:wrap"><n-input v-model:value="reviewSearch" @update:value="changeReviewSearch" clearable placeholder="搜索漏洞标题 / CVE / 命中关键词 / 来源" style="width:min(420px,65vw)"/><n-select v-model:value="reviewStatusFilter" :options="reviewStatusOptions" style="width:160px" @update:value="changeReviewStatusFilter"/><n-select v-model:value="reviewSeverityFilter" :options="reviewSeverityFilterOptions" style="width:150px" @update:value="changeReviewStatusFilter"/><n-select v-model:value="reviewAiStatusFilter" :options="reviewAiStatusOptions" style="width:145px" @update:value="changeReviewStatusFilter"/><n-select v-model:value="reviewAiSeverityFilter" :options="reviewAiSeverityOptions" style="width:170px" @update:value="changeReviewStatusFilter"/><n-text depth="3">找到 {{reviewPagination.itemCount}} 条 · 待审核 {{pendingReviewCount}} · 等待发送 {{queuedReviewCount}} · 已记录 {{recordedReviewCount}} · 已忽略 {{rejectedReviewCount}}</n-text><n-button type="primary" :disabled="!eligibleReviewCount || reviewMutationBusy" :loading="approvingReviews" @click="approveSelectedReviews">批量确认推送（{{eligibleReviewCount}}）</n-button><n-button type="primary" :disabled="!checkedReviewIds.length || reviewMutationBusy || reviewAiRunning" :loading="reviewAiRunning" @click="startReviewAi">批量 AI 研判（{{checkedReviewIds.length}}）</n-button><n-button type="info" :disabled="!checkedReviewIds.length || reviewMutationBusy" :loading="recordingReviews" @click="recordSelectedReviews">批量记录（{{checkedReviewIds.length}}）· 不推送</n-button><n-button type="warning" :disabled="!checkedReviewIds.length || reviewMutationBusy" :loading="rejectingReviews" @click="rejectSelectedReviews">批量忽略（{{checkedReviewIds.length}}）</n-button><n-button type="error" :disabled="!checkedReviewIds.length || reviewMutationBusy" :loading="deletingReviews" @click="deleteSelectedReviews">批量删除（{{checkedReviewIds.length}}）</n-button></n-space><n-alert type="warning" style="margin-bottom:12px">确认推送不会立即发送企业微信，下一次正常采集时合并推送；点击「忽略」只改变审核状态，不删除情报，仍可通过「已忽略」筛选查看处理时间并复盘。只有「删除」才会移除原始记录。</n-alert><div ref="reviewTableScroll" class="review-table-scroll"><n-data-table remote :loading="reviewLoading" v-model:checked-row-keys="checkedReviewIds" :row-key="row=>row.id" :columns="reviewColumns" :data="pending" :pagination="reviewPagination" @update:page-size="changeReviewPageSize" @update:page="changeReviewPage" :max-height="550" :scroll-x="2320" :single-line="false" size="small"/></div></n-modal><n-modal v-model:show="showReviewAiProgress" preset="card" title="批量 AI 等级核验" style="width:min(580px,95vw)" :mask-closable="!reviewAiRunning">
   <n-space vertical>
     <n-text>选中 {{reviewAiJob.selected||0}} 条，符合条件 {{reviewAiJob.total||0}} 条，跳过 {{reviewAiJob.skipped||0}} 条。</n-text>
     <n-text depth="3">当前阶段：{{reviewAiJob.stage||"正在准备"}}</n-text>
@@ -183,8 +183,8 @@ function changeReviewSearch(){
   reviewSearchTimer=setTimeout(()=>loadReviews(),250)
 }
 const showReviews=ref(false),checkedIds=ref([]),deleting=ref(false),checkedReviewIds=ref([]),deletingReviews=ref(false),recordingReviews=ref(false)
-const approvingReviews=ref(false),activeReviewAction=ref(null),reviewTableScroll=ref(null)
-const reviewMutationBusy=computed(()=>approvingReviews.value||activeReviewAction.value!==null||deletingReviews.value||recordingReviews.value||savingReview.value)
+const approvingReviews=ref(false),rejectingReviews=ref(false),activeReviewAction=ref(null),reviewTableScroll=ref(null)
+const reviewMutationBusy=computed(()=>approvingReviews.value||rejectingReviews.value||activeReviewAction.value!==null||deletingReviews.value||recordingReviews.value||savingReview.value)
 const eligibleReviewCount=computed(()=>pending.value.filter(r=>checkedReviewIds.value.includes(r.id)&&r.review_status==='pending'&&readyToSaveApproval(r.cve,r.severity)).length)
 let monitoringDirty=false
 function markMonitoringDirty(){
@@ -349,6 +349,23 @@ async function reviewAction(row,action){
     await loadReviews(true)
   }catch(e){const d=e.response?.data?.detail;msg.error(typeof d==='string'?d:(d?JSON.stringify(d):e.message))}
   finally{activeReviewAction.value=null}
+}
+async function rejectSelectedReviews(){
+  const ids=[...new Set(checkedReviewIds.value)]
+  if(!ids.length||reviewMutationBusy.value)return
+  if(ids.length>500){msg.warning('每次最多忽略 500 条，请分批操作');return}
+  if(!confirm('确定忽略选中的 '+ids.length+' 条待审核记录？可在「已忽略」中查看。同一 CVE 的其他来源仍可能进入审核。'))return
+  rejectingReviews.value=true
+  try{
+    const data=(await reviewHttp.post('/bulk-reject',{ids})).data.data
+    patchReviewRows(data.items)
+    msg.success('已忽略 '+data.rejected+' 条记录')
+    await loadReviews(true)
+  }catch(e){
+    const detail=e.response?.data?.detail
+    msg.error('批量忽略失败：'+(typeof detail==='string'?detail:e.message))
+    if(e.response?.status===409)await loadReviews(true)
+  }finally{rejectingReviews.value=false}
 }
 async function approveSelectedReviews(){
   const ids=[...new Set(checkedReviewIds.value)]

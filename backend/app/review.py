@@ -4,7 +4,7 @@ import re
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import Integer, String, DateTime, ForeignKey, Boolean, select, delete, or_, func, inspect, text
+from sqlalchemy import Integer, String, DateTime, ForeignKey, Boolean, select, delete, update, or_, func, inspect, text
 from sqlalchemy.orm import Mapped, mapped_column, Session
 from .core import Base, engine, auth, Vulnerability, RunRecord, serialize, log_run
 
@@ -388,14 +388,29 @@ def approve(vulnerability_id:int):
         "data":result}
 
 
+class BulkRejectInput(BaseModel):
+    ids: list[int] = Field(..., min_length=1, max_length=500)
+
+
+def _reject_pending(ids):
+    # Review decisions apply to the selected source records, not every matching CVE.
+    ids = list(dict.fromkeys(ids))
+    now = datetime.now(timezone.utc)
+    with Session(engine) as db, db.begin():
+        result = db.execute(update(Review).where(
+            Review.vulnerability_id.in_(ids), Review.status == "pending"
+        ).values(status="rejected", reviewed_at=now))
+        if result.rowcount != len(ids):
+            raise HTTPException(409, "选中内容含非待审核或不存在的记录，请刷新后重试")
+    return [{"id": ident, "status": "rejected", "reviewed_at": now} for ident in ids]
+
+
+@router.post("/bulk-reject")
+def bulk_reject(body: BulkRejectInput):
+    items = _reject_pending(body.ids)
+    return {"code": 0, "message": "已忽略", "data": {"rejected": len(items), "items": items}}
+
+
 @router.post("/{vulnerability_id}/reject")
 def reject(vulnerability_id:int):
-    with Session(engine) as db:
-        review=db.scalar(select(Review).where(Review.vulnerability_id==vulnerability_id))
-        if not review or review.status!="pending":raise HTTPException(409,"Not pending approval")
-        review.status="rejected"
-        now=datetime.now(timezone.utc)
-        review.reviewed_at=now
-        db.commit()
-    return {"code":0,"message":"rejected","data":{"id":vulnerability_id,"status":"rejected","reviewed_at":now}}
-
+    return {"code": 0, "message": "rejected", "data": _reject_pending([vulnerability_id])[0]}
