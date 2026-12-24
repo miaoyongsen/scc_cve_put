@@ -18,6 +18,7 @@ _wake=threading.Event()
 _worker=None
 _run_lock=threading.Lock()
 DELAY=timedelta(hours=1)
+MERGE_WINDOW=timedelta(seconds=60)
 
 
 def utcnow():
@@ -179,10 +180,20 @@ def process_due():
             db.commit()
         while not _stop.is_set():
             with Session(engine) as db:
+                now=utcnow()
                 tasks=db.scalars(select(DelayedBulkPush).where(
-                    DelayedBulkPush.status=="queued",DelayedBulkPush.due_at<=utcnow()
+                    DelayedBulkPush.status=="queued",DelayedBulkPush.due_at<=now
                 ).order_by(DelayedBulkPush.created_at,DelayedBulkPush.id)).all()
                 if not tasks:
+                    return
+                # Wait for nearby deadlines across polls, anchored to the first
+                # due task so later arrivals cannot extend the window.
+                cutoff=min(task.due_at for task in tasks)+MERGE_WINDOW
+                if now<cutoff and db.scalar(select(DelayedBulkPush.id).where(
+                    DelayedBulkPush.status=="queued",
+                    DelayedBulkPush.due_at>now,
+                    DelayedBulkPush.due_at<=cutoff
+                ).limit(1)) is not None:
                     return
                 candidates=[]
                 seen=set()

@@ -111,7 +111,7 @@ def test_digest_uses_saved_markdown_body_without_rebuilding_fixed_cards(monkeypa
     token=notification_digest.begin_digest()
     try:
         notification_digest.queue_message(
-            {"key":"custom-1","cve":"CVE-2026-12345","title":"自定义漏洞","severity":"中危"},
+            {"key":"custom-1","cve":"CVE-2026-12345","title":"自定义漏洞","severity":"高危"},
             template_body
         )
         result=notification_digest.flush_digest()
@@ -145,7 +145,7 @@ def test_digest_preserves_separate_templates_in_multiple_parts(monkeypatch):
             body=f"## 自定义模板 {n}\n> 描述："+("独立漏洞的长描述。"*95)
             bodies.append(body)
             notification_digest.queue_message(
-                {"key":f"part-{n}","cve":f"CVE-2026-3456{n}","title":f"漏洞{n}","severity":"中危"},
+                {"key":f"part-{n}","cve":f"CVE-2026-3456{n}","title":f"漏洞{n}","severity":"高危"},
                 body
             )
         result=notification_digest.flush_digest()
@@ -174,7 +174,7 @@ def test_digest_article_uses_article_template_message(monkeypatch):
     token=notification_digest.begin_digest()
     try:
         notification_digest.queue_message(
-            {"key":"article-1","content_type":"article","title":"安全文章"},
+            {"key":"article-1","url":"https://example.com","content_type":"article","title":"安全文章"},
             article
         )
         result=notification_digest.flush_digest()
@@ -219,7 +219,8 @@ def test_digest_normalizes_legacy_escaped_newlines_and_separates_ai(monkeypatch)
     assert "nn##" not in text
     assert chr(92)+"n" not in text
     assert "## CVE 漏洞情报\n> **标题**：漏洞0" in text
-    assert "模拟研判0\n\n\n## CVE 漏洞情报" in text\n    assert "━━━━━━━━" not in text
+    assert "模拟研判0\n\n\n## CVE 漏洞情报" in text
+    assert "━━━━━━━━" not in text
     assert text.count("## CVE 漏洞情报")==2
     assert "模拟研判1" in text
 

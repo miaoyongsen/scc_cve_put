@@ -104,3 +104,30 @@ def test_delayed_bulk_overflow_waits_until_later_round(db,monkeypatch):
     bulk.process_due()
     with Session(db) as s:
         assert all(t.status=="sent" for t in s.scalars(select(bulk.DelayedBulkPush)))
+
+
+def test_delayed_push_coalesces_staggered_requests_without_sending_early(db,monkeypatch):
+    items=seed(db,0,4)
+    start=bulk.utcnow()
+    monkeypatch.setattr(bulk,"utcnow",lambda:now)
+    monkeypatch.setattr("app.push_config.current",lambda:{"wecom_enabled":True,"wecom_webhook":"test"})
+    monkeypatch.setattr("app.legacy_notify.format_wecom_with_ai",lambda item:item["cve"]+" 研判"*80)
+    sent=[]
+    monkeypatch.setattr(bulk,"send_wecom_markdown",lambda body,url=None:sent.append(body) or True)
+    bulk._stop.clear()
+    for vid,seconds in enumerate((0,18,55,80),1):
+        now=start+timedelta(seconds=seconds)
+        bulk.schedule_bulk_push(bulk.BulkPushRequest(ids=[vid]))
+    for seconds in (0,10,20,50):
+        now=start+bulk.DELAY+timedelta(seconds=seconds)
+        bulk.process_due()
+        assert not sent
+    now=start+bulk.DELAY+timedelta(seconds=60)
+    bulk.process_due()
+    assert len(sent)==1 and "情报数量**：3 条" in sent[0]
+    assert all(sent[0].count(item["cve"])==1 for item in items[:3])
+    assert items[3]["cve"] not in sent[0]
+    now=start+bulk.DELAY+timedelta(seconds=80)
+    bulk.process_due()
+    bulk.process_due()
+    assert len(sent)==2 and items[3]["cve"] in sent[1]
