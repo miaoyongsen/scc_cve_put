@@ -20,15 +20,29 @@ def keyword_matches(title, word):
 CVE_ONLY_TITLE = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE)
 
 
-def keyword_text(item):
-    """Normally match title; if title is only a CVE, match description instead."""
+# A period inside a version, hostname or file name is not a sentence end.
+SENTENCE_END = re.compile(r"""(?:[。！？]+|[.!?]+(?=["'”’）)]*(?:\s|$)))["'”’）)]*""")
+
+
+def first_two_sentences(description):
+    text = str(description or "").strip()
+    for number, end in enumerate(SENTENCE_END.finditer(text), 1):
+        if number == 2:
+            return text[:end.end()]
+    return text
+
+
+def keyword_text(item, *, vuldb=False):
+    """VulDB uses only the opening two sentences, regardless of title."""
+    if vuldb:
+        return first_two_sentences(item.get("description")).casefold()
     title=str(item.get("title") or "").strip()
     if CVE_ONLY_TITLE.fullmatch(title):
         return str(item.get("description") or "").casefold()
     return title.casefold()
 
 
-def matching_keywords(item, keywords=None):
+def matching_keywords(item, keywords=None, *, vuldb=False):
     """Return configured keywords matching the selected text, in order.
 
     Both evaluate() and this function use keyword_text() so the recorded
@@ -36,7 +50,7 @@ def matching_keywords(item, keywords=None):
     """
     if keywords is None:
         keywords=whitelist_keywords()
-    text=keyword_text(item)
+    text=keyword_text(item, vuldb=vuldb)
     result=[]
     seen=set()
     for raw in keywords:
@@ -55,7 +69,7 @@ def current_config():
     }
 
 
-def evaluate(item, config=None):
+def evaluate(item, config=None, *, vuldb=False):
     """Return (action, matched_keyword, rejection_reason): direct/review/filtered."""
     if config is None:
         config=current_config()
@@ -74,7 +88,7 @@ def evaluate(item, config=None):
             return None,None,"missing_date"
         if published.astimezone(timezone.utc)<datetime.now(timezone.utc)-timedelta(hours=config["hours"]):
             return None,None,"date"
-    text=keyword_text(item)
+    text=keyword_text(item, vuldb=vuldb)
     direct=next((word for word in config["keywords"] if keyword_matches(text,word)),None)
     severity=item.get("severity") or "未知"
     cve=str(item.get("cve") or "").strip().upper()
@@ -89,4 +103,3 @@ def evaluate(item, config=None):
     if config["keywords"]:
         return None,None,"keyword"
     return "direct",None,None
-

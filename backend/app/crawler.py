@@ -214,7 +214,7 @@ def _collect_script(script_id:int):
             if not known:item["severity"]=nvd_severity(item["cve"])
         if content_type=="vulnerability":
             config=current_config()
-            tier,keyword,rejected=evaluate(item,config)
+            tier,keyword,rejected=evaluate(item,config,vuldb=vuldb)
             if not vuldb:
                 history_added+=int(remember_unmatched(engine,item,config["keywords"]))
         else:
@@ -240,7 +240,7 @@ def _collect_script(script_id:int):
                     "solutions":item.get("solutions") or "",
                     "references":[item["url"]] if item["url"] else [],"tags":item.get("tags") or [],
                     "from":source,"reason":[],"content_type":content_type,
-                    "matched_keywords":matching_keywords(item) if content_type=="vulnerability" else []}
+                    "matched_keywords":matching_keywords(item,vuldb=vuldb) if content_type=="vulnerability" else []}
 
         # A missing link requires review even when the publication time is missing/old.
         # Record it independently, never send directly, and keep its approval state on refresh.
@@ -466,4 +466,3 @@ def list_findings():
             key=row.cve.upper() if row.cve else "ID-"+str(row.id)
             groups.setdefault(key,[]).append({"id":row.id,"script_id":row.script_id,"first_seen":row.first_seen,**json.loads(row.payload)})
         return {"code":0,"data":[{"cve":k if not k.startswith("ID-") else "","count":len(v),"items":v} for k,v in groups.items()]}
-

@@ -240,7 +240,7 @@ def _collect_configured_sources(progress=None, sources=None, summary=None):
                         known=check_db.scalar(select(Vulnerability.id).where(Vulnerability.cve==item["cve"]))
                     if not known:item["severity"]=nvd_severity(item["cve"])
                 config=current_config()
-                tier,matched,rejected=evaluate(item,config)
+                tier,matched,rejected=evaluate(item,config,vuldb=vuldb)
                 if not vuldb:
                     detail["history_added"]+=int(remember_unmatched(engine,item,config["keywords"]))
                 update_raw_item(raw_id,severity=item.get("severity"),
@@ -248,7 +248,7 @@ def _collect_configured_sources(progress=None, sources=None, summary=None):
                                 reason=(rejected or matched or ""))
                 if not rejected:
                     from .eligibility import matching_keywords
-                    item["matched_keywords"]=matching_keywords(item)
+                    item["matched_keywords"]=matching_keywords(item,vuldb=vuldb)
                 if rejected:
                     field={"severity":"filtered_severity","date":"filtered_date",
                            "missing_date":"missing_date","keyword":"filtered_keyword"}[rejected]
@@ -451,5 +451,3 @@ def collect_configured_sources(progress=None, mode="all"):
         if digest_token is not None:end_digest(digest_token)
         if token is not None:_active_run.reset(token)
         _collection_mutex.release()
-
-

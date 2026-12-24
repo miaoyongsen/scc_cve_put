@@ -1,4 +1,5 @@
 """Persistent whitelist misses prevent VulDB review noise without network enrichment."""
+import json
 from datetime import datetime, timezone
 import pytest
 from sqlalchemy import create_engine, select, func
@@ -81,8 +82,8 @@ def test_mixed_collection_seeds_history_before_vuldb_and_preserves_review(local_
             return [
                 finding(A,A,"未知","node network description",url="https://vuldb.com/cve/"+A),
                 finding(B,B,"未知","PHP file description",url="https://vuldb.com/cve/"+B),
-                finding(C,C,"未知","node application, also mentions "+A,url="https://vuldb.com/cve/"+C),
-                finding(D,D,"未知","Unrelated router",url="https://vuldb.com/cve/"+D),
+                finding(C,C,"未知","ABC 1.2.3 is affected. The node application also mentions "+A+". PHP is incidental.",url="https://vuldb.com/cve/"+C),
+                finding(D,D,"未知","Unrelated router. A file is affected. PHP is incidental.",url="https://vuldb.com/cve/"+D),
             ]
         return [finding(B,"WordPress URL Shortify SQL injection",description="PHP code mentioned")]
     def script(*args,**kwargs):
@@ -159,3 +160,38 @@ def test_history_lookup_fails_open_when_table_unavailable(local_db):
         core.FilteredCVEHistory.__table__.drop(conn)
     assert lookup_history(local_db,A) is None
     assert not remember_unmatched(local_db,finding(A,"Unrelated product"),["php"])
+
+
+@pytest.mark.parametrize("body,expected",[
+    ("PHP", ["PHP"]),
+    ("版本 1.2.3 受影响。涉及 Java。另有 PHP。", ["Java"]),
+    ("ABC 1.2.3 is affected. See index.php. Java is incidental.", []),
+    ("One! Two? PHP", []),
+    ("", []),
+])
+def test_vuldb_keyword_scope(body,expected):
+    from app.eligibility import matching_keywords, evaluate
+    item=finding(A,"PHP in title",description=body)
+    config={"keywords":["php","java"],"severities":{"高危"},"hours":0}
+    assert matching_keywords(item,["PHP","Java"],vuldb=True)==expected
+    assert evaluate(item,config,vuldb=True)[2]==(None if expected else "keyword")
+    assert evaluate(item,config)[0]=="direct"
+    assert item["description"]==body
+
+
+def test_python_vuldb_two_sentences(local_db,monkeypatch):
+    with Session(local_db) as db:
+        script=crawler.CrawlerScript(name="Feed",code="pass")
+        db.add(script);db.flush();ident=script.id
+        db.commit()
+    items=[finding(A,"PHP","未知","ABC. Router. PHP.",url="https://vuldb.com/cve/"+A),
+           finding(B,"Router","未知","ABC 1.2.3. PHP affected. Java too.",url="https://vuldb.com/cve/"+B)]
+    monkeypatch.setattr(crawler,"run_script",lambda *a,**k:{"items":items,"count":2,"stderr":""})
+    result=crawler.collect_script(ident)["data"]
+    assert result["review_count"]==1 and result["history_added"]==0
+    assert lookup_history(local_db,A) is None
+    with Session(local_db) as db:
+        record=db.scalars(select(core.Vulnerability)).one()
+        assert record.cve==B
+        assert json.loads(record.matched_keywords)==["PHP"]
+        assert record.description=="ABC 1.2.3. PHP affected. Java too."
