@@ -46,6 +46,7 @@ const groups = [
   { key: 'vulnerability_management', label: '漏洞管理', children: [
     { label: '漏洞列表', path: '/managed-vulnerabilities' },
     { label: '资产列表', path: '/audit-assets' },
+    { label: '漏扫记录', path: '/scan-records' },
     { label: 'SLA管理', path: '/vulnerability-sla' }
   ] },
   { key: 'mde', label: 'MDE查询', children: [

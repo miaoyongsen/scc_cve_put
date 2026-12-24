@@ -43,6 +43,7 @@ const router = createRouter({history:createWebHistory(),routes:[
 {path:'/managed-vulnerabilities',component:ManagedVulnerabilities},
 {path:'/vulnerability-sla',component:VulnerabilitySLA},
 {path:'/audit-assets',component:AuditAssets},
+{path:'/scan-records',component:()=>import('./views/ScanRecords.vue')},
 {path:'/waf-block',component:WafBlock},
 {path:'/waf-push-settings',component:WafPushSettings},
 {path:'/email-settings',component:EmailSettings},
