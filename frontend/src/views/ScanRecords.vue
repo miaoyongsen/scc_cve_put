@@ -2,15 +2,17 @@
   <n-card title="漏扫记录">
     <template #header-extra>
       <n-space>
-        <n-button type="primary" @click="openImport">导入</n-button>
-        <n-button :loading="exporting" :disabled="busy" @click="download">导出</n-button>
+        <n-button type="error" :disabled="busy || !selected.length" :loading="deleting" @click="removeSelected">批量删除（{{ selected.length }}）</n-button>
+        <n-button type="primary" :disabled="busy || deleting" @click="openImport">导入</n-button>
+        <n-button :loading="exporting" :disabled="busy || deleting" @click="download">导出</n-button>
       </n-space>
     </template>
-    <n-data-table :columns="columns" :data="rows" :loading="busy" :row-key="row=>row.id"
+    <n-data-table allow-checking-not-loaded :columns="columns" :data="rows" :loading="busy || deleting" :row-key="row=>row.id"
+      :checked-row-keys="selected" @update:checked-row-keys="updateSelection"
       :scroll-x="columns.reduce((sum,col)=>sum+col.width,0)" :single-line="false" />
     <div class="pager">
       <span>共 {{ total }} 条</span>
-      <n-pagination :page="page" :page-size="20" :item-count="total" :disabled="busy" @update:page="load"/>
+      <n-pagination :page="page" :page-size="20" :item-count="total" :disabled="busy || deleting" @update:page="load"/>
     </div>
   </n-card>
   <n-modal v-model:show="visible" preset="card" title="导入漏扫记录" style="width:min(460px,94vw)"
@@ -29,10 +31,14 @@
           </n-radio-group>
         </div>
       </div>
+      <label>漏洞等级 Severity（选填）
+        <n-input v-model:value="severity" :disabled="saving" placeholder="例如 High，留空导入全部等级" clearable/>
+      </label>
+      <n-text depth="3">输入一个等级，与 Severity 列完整匹配，忽略大小写和首尾空格。</n-text>
       <label>工作表名（选填）
         <n-input v-model:value="sheet" :disabled="saving" placeholder="留空读取第一张工作表" clearable/>
       </label>
-      <n-text depth="3">支持 .xls、.xlsx、.xlsm，最大 20 MB。填写后须与 Excel 底部标签完全一致，找不到将取消导入。整批记录使用所选月份和类型，追加到现有记录。</n-text>
+      <n-text depth="3">支持 .xls、.xlsx、.xlsm，最大 20 MB。工作表名填写后须与 Excel 底部标签完全一致，找不到将取消导入。整批记录使用所选月份和类型，追加到现有记录。</n-text>
       <n-alert v-if="error" type="error">{{ error }}</n-alert>
       <n-space justify="end">
         <n-button :disabled="saving" @click="visible=false">取消</n-button>
@@ -45,9 +51,35 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import { NAlert, NButton, NCard, NDataTable, NDatePicker, NRadioButton, NRadioGroup, NInput, NModal, NPagination, NSpace, NText, useMessage } from 'naive-ui'
-import { scanRecords, importScanRecords, exportScanRecords } from '../api'
+import { scanRecords, importScanRecords, exportScanRecords, deleteScanRecords } from '../api'
 
 const message = useMessage()
+const selected = ref([]), deleting = ref(false), severity = ref('')
+
+function updateSelection(keys) {
+  if (keys.length > 500) return message.warning('每次最多选择 500 条记录')
+  selected.value = keys
+}
+
+async function removeSelected() {
+  const ids = [...selected.value]
+  if (!ids.length || deleting.value) return
+  if (!window.confirm('确认删除已勾选的 ' + ids.length + ' 条漏扫记录？包括其他页已勾选的记录，删除后无法恢复。')) return
+  deleting.value = true
+  try {
+    const result = await deleteScanRecords(ids)
+    selected.value = []
+    message.success('已删除 ' + result.deleted + ' 条漏扫记录')
+    await load(Math.min(page.value, Math.max(1, Math.ceil((total.value - result.deleted) / 20))))
+  } catch (e) {
+    message.error(e.response?.data?.detail || '未能确认删除结果，请刷新核对')
+    selected.value = []
+    await load(1)
+  } finally {
+    deleting.value = false
+  }
+}
+
 const page = ref(1), total = ref(0), rows = ref([]), columns = ref([])
 const busy = ref(false), exporting = ref(false), visible = ref(false), saving = ref(false)
 const month = ref(null), scanType = ref(null)
@@ -62,6 +94,7 @@ async function load(target) {
       width: title === '#' ? 64 : title === '漏扫月份' ? 110 : title === '漏扫类型' ? 96 : ['Finding Name','Description','Recommendation','Plugin Output','Affected Hosts'].includes(title) ? 320 : 190,
       ellipsis: { tooltip: { style: 'max-width:min(660px,80vw);max-height:55vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere' } }
     }))
+    columns.value.unshift({ type: 'selection', fixed: 'left', width: 44 })
     rows.value = data.items
     total.value = data.total
     page.value = target
@@ -74,7 +107,7 @@ async function load(target) {
 function openImport() {
   month.value = scanType.value = null
   file.value = null
-  sheet.value = error.value = ''
+  severity.value = sheet.value = error.value = ''
   visible.value = true
 }
 function selectFile(event) {
@@ -86,12 +119,14 @@ async function upload() {
   form.append('file', file.value)
   form.append('scan_month', month.value)
   form.append('scan_type', scanType.value)
-  form.append('sheet_name', sheet.value)
+  form.append('sheet_name', sheet.value || '')
+  form.append('severity', (severity.value || '').trim())
   saving.value = true
   try {
     const result = await importScanRecords(form)
     visible.value = false
-    message.success('已从「' + result.sheet + '」导入 ' + result.count + ' 条记录')
+    selected.value = []
+    message.success('已从「' + result.sheet + '」导入 ' + result.count + ' 条，按等级跳过 ' + result.skipped + ' 条')
     await load(1)
   } catch (e) {
     const detail = e.response?.data?.detail

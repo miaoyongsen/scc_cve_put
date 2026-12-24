@@ -38,7 +38,7 @@ def test_scan_import_and_export(monkeypatch):
 
     for month, scope in [("", "内网"), ("2026-13", "外网"), ("2026-01", ""), ("2026-01", "其他")]:
         assert upload("", month, scope).status_code == 422
-    assert upload("").json() == {"sheet": "Sheet", "count": 1}
+    assert upload("").json() == {"sheet": "Sheet", "count": 1, "skipped": 0}
     for name in ["sheet", "不存在", "空白"]:
         assert upload(name).status_code == 422
     assert client.get(url).json()["total"] == 1
@@ -55,3 +55,46 @@ def test_scan_import_and_export(monkeypatch):
     assert list(sheet.values)[:2] == [scans.DISPLAY_HEADERS, ("2026-01", "内网", 1) + tuple(fields[1:])]
     assert list(sheet.values)[2][:3] == ("2025-12", "外网", 2)
     assert sheet["H3"].data_type == "s" and sheet["H3"].value == "=literal"
+
+
+def test_severity_and_bulk_delete(monkeypatch):
+    db = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    scans.ScanRecord.__table__.create(db)
+    monkeypatch.setattr(scans, "engine", db)
+    monkeypatch.setenv("API_TOKEN", "scan-test")
+    client = TestClient(core.app)
+    url = "/api/v1/scan-records"
+
+    def remove(ids):
+        return client.post(url + "/bulk-delete", json={"ids": ids})
+
+    assert remove([1]).status_code == 401
+    client.headers["Authorization"] = "Bearer scan-test"
+    book = Workbook()
+    book.active.append(["Finding Name", "Severity", "Affected Hosts"])
+    for n, level in enumerate([" HIGH ", "High", "Very High", None, "低危", "High"]):
+        book.active.append([str(n), level, "server"])
+    other = book.create_sheet("no severity")
+    other.append(["Finding Name", "Affected Hosts"])
+    other.append(["A", "server"])
+    data = BytesIO()
+    book.save(data)
+
+    def upload(level, name=""):
+        return client.post(url + "/import", files={"file": ("report.xlsx", data.getvalue())},
+                           data={"scan_month": "2026-11", "scan_type": "内网",
+                                 "severity": level, "sheet_name": name})
+
+    assert upload("High", "no severity").status_code == 422
+    assert upload("Critical").status_code == 422
+    assert client.get(url).json()["total"] == 0
+    assert upload(" high ").json() == {"sheet": "Sheet", "count": 3, "skipped": 3}
+    assert [row["Finding Name"] for row in client.get(url).json()["items"]] == ["5", "1", "0"]
+    for invalid in [[], [0], [True], [1.5], list(range(1, 502))]:
+        assert remove(invalid).status_code == 422
+    assert remove([1, 999]).status_code == 409
+    assert client.get(url).json()["total"] == 3
+    assert remove([1, 3, 3]).json() == {"deleted": 2}
+    assert [row["#"] for row in client.get(url).json()["items"]] == [2]
+    assert upload("低危").json()["count"] == 1
+    assert client.get(url).json()["items"][0]["#"] == 4

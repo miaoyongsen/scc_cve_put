@@ -9,3 +9,4 @@ export const receiptLogs=(params,signal)=>http.get('/msoc/receipt-logs',{params,
 export const scanRecords=page=>http.get('/scan-records',{params:{page}})
 export const importScanRecords=data=>http.post('/scan-records/import',data,{timeout:180000})
 export const exportScanRecords=()=>http.get('/scan-records/export',{responseType:'blob',timeout:180000})
+export const deleteScanRecords=ids=>http.post('/scan-records/bulk-delete',{ids})
