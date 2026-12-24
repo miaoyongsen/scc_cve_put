@@ -25,7 +25,8 @@
       <n-button type="info" :disabled="!manualCveReady" :loading="manualSending" @click="manualPush('queue')">等待下次推送</n-button>
     </n-space>
   </n-space>
-</n-modal><n-modal v-model:show="showReviews" preset="card" title="人工审核与待推送队列" class="review-modal" style="width:98vw;max-width:98vw;max-height:92vh;overflow-y:auto;box-sizing:border-box"><n-space align="center" style="margin-bottom:14px;flex-wrap:wrap"><n-input v-model:value="reviewSearch" @update:value="changeReviewSearch" clearable placeholder="搜索漏洞标题 / CVE / 命中关键词 / 来源" style="width:min(420px,65vw)"/><n-select v-model:value="reviewStatusFilter" :options="reviewStatusOptions" style="width:160px" @update:value="changeReviewStatusFilter"/><n-select v-model:value="reviewSeverityFilter" :options="reviewSeverityFilterOptions" style="width:150px" @update:value="changeReviewStatusFilter"/><n-select v-model:value="reviewAiStatusFilter" :options="reviewAiStatusOptions" style="width:145px" @update:value="changeReviewStatusFilter"/><n-select v-model:value="reviewAiSeverityFilter" :options="reviewAiSeverityOptions" style="width:170px" @update:value="changeReviewStatusFilter"/><n-text depth="3">找到 {{reviewPagination.itemCount}} 条 · 待审核 {{pendingReviewCount}} · 等待发送 {{queuedReviewCount}} · 已记录 {{recordedReviewCount}} · 已忽略 {{rejectedReviewCount}}</n-text><n-button type="primary" :disabled="!eligibleReviewCount || reviewMutationBusy" :loading="approvingReviews" @click="approveSelectedReviews">批量确认推送（{{eligibleReviewCount}}）</n-button><n-button type="primary" :disabled="!checkedReviewIds.length || reviewMutationBusy || reviewAiRunning" :loading="reviewAiRunning" @click="startReviewAi">批量 AI 研判（{{checkedReviewIds.length}}）</n-button><n-button type="info" :disabled="!checkedReviewIds.length || reviewMutationBusy" :loading="recordingReviews" @click="recordSelectedReviews">批量记录（{{checkedReviewIds.length}}）· 不推送</n-button><n-button type="warning" :disabled="!checkedReviewIds.length || reviewMutationBusy" :loading="rejectingReviews" @click="rejectSelectedReviews">批量忽略（{{checkedReviewIds.length}}）</n-button><n-button type="error" :disabled="!checkedReviewIds.length || reviewMutationBusy" :loading="deletingReviews" @click="deleteSelectedReviews">批量删除（{{checkedReviewIds.length}}）</n-button></n-space><n-alert type="warning" style="margin-bottom:12px">确认推送不会立即发送企业微信，下一次正常采集时合并推送；点击「忽略」只改变审核状态，不删除情报，仍可通过「已忽略」筛选查看处理时间并复盘。只有「删除」才会移除原始记录。</n-alert><div ref="reviewTableScroll" class="review-table-scroll"><n-data-table remote :loading="reviewLoading" v-model:checked-row-keys="checkedReviewIds" :row-key="row=>row.id" :columns="reviewColumns" :data="pending" :pagination="reviewPagination" @update:page-size="changeReviewPageSize" @update:page="changeReviewPage" :max-height="550" :scroll-x="2320" :single-line="false" size="small"/></div></n-modal><n-modal v-model:show="showReviewAiProgress" preset="card" title="批量 AI 等级核验" style="width:min(580px,95vw)" :mask-closable="!reviewAiRunning">
+</n-modal><n-modal v-model:show="showReviews" preset="card" title="人工审核与待推送队列" class="review-modal" style="width:98vw;max-width:98vw;max-height:92vh;overflow-y:auto;box-sizing:border-box"><n-space align="center" style="margin-bottom:14px;flex-wrap:wrap"><n-input v-model:value="reviewSearch" @update:value="changeReviewSearch" clearable placeholder="搜索漏洞标题 / CVE / 命中关键词 / 来源" style="width:min(420px,65vw)"/><n-select v-model:value="reviewStatusFilter" :options="reviewStatusOptions" style="width:160px" @update:value="changeReviewStatusFilter"/><n-select v-model:value="reviewSeverityFilter" :options="reviewSeverityFilterOptions" style="width:150px" @update:value="changeReviewStatusFilter"/><n-select v-model:value="reviewAiStatusFilter" :options="reviewAiStatusOptions" style="width:145px" @update:value="changeReviewStatusFilter"/><n-select v-model:value="reviewAiSeverityFilter" :options="reviewAiSeverityOptions" style="width:170px" @update:value="changeReviewStatusFilter"/><n-button secondary type="primary" :loading="reviewExporting" :disabled="reviewLoading || reviewMutationBusy" @click="exportReviews" title="导出符合当前条件的全部审核记录、原始数据和采集快照">导出 Excel（含原始数据）</n-button>
+<n-text depth="3">找到 {{reviewPagination.itemCount}} 条 · 待审核 {{pendingReviewCount}} · 等待发送 {{queuedReviewCount}} · 已记录 {{recordedReviewCount}} · 已忽略 {{rejectedReviewCount}}</n-text><n-button type="primary" :disabled="!eligibleReviewCount || reviewMutationBusy" :loading="approvingReviews" @click="approveSelectedReviews">批量确认推送（{{eligibleReviewCount}}）</n-button><n-button type="primary" :disabled="!checkedReviewIds.length || reviewMutationBusy || reviewAiRunning" :loading="reviewAiRunning" @click="startReviewAi">批量 AI 研判（{{checkedReviewIds.length}}）</n-button><n-button type="info" :disabled="!checkedReviewIds.length || reviewMutationBusy" :loading="recordingReviews" @click="recordSelectedReviews">批量记录（{{checkedReviewIds.length}}）· 不推送</n-button><n-button type="warning" :disabled="!checkedReviewIds.length || reviewMutationBusy" :loading="rejectingReviews" @click="rejectSelectedReviews">批量忽略（{{checkedReviewIds.length}}）</n-button><n-button type="error" :disabled="!checkedReviewIds.length || reviewMutationBusy" :loading="deletingReviews" @click="deleteSelectedReviews">批量删除（{{checkedReviewIds.length}}）</n-button></n-space><n-alert type="warning" style="margin-bottom:12px">确认推送不会立即发送企业微信，下一次正常采集时合并推送；点击「忽略」只改变审核状态，不删除情报，仍可通过「已忽略」筛选查看处理时间并复盘。只有「删除」才会移除原始记录。</n-alert><div ref="reviewTableScroll" class="review-table-scroll"><n-data-table remote :loading="reviewLoading" v-model:checked-row-keys="checkedReviewIds" :row-key="row=>row.id" :columns="reviewColumns" :data="pending" :pagination="reviewPagination" @update:page-size="changeReviewPageSize" @update:page="changeReviewPage" :max-height="550" :scroll-x="2320" :single-line="false" size="small"/></div></n-modal><n-modal v-model:show="showReviewAiProgress" preset="card" title="批量 AI 等级核验" style="width:min(580px,95vw)" :mask-closable="!reviewAiRunning">
   <n-space vertical>
     <n-text>选中 {{reviewAiJob.selected||0}} 条，符合条件 {{reviewAiJob.total||0}} 条，跳过 {{reviewAiJob.skipped||0}} 条。</n-text>
     <n-text depth="3">当前阶段：{{reviewAiJob.stage||"正在准备"}}</n-text>
@@ -209,7 +210,7 @@ function matchesReviewFilters(row){
   if(!['pending','queued','recorded','rejected'].includes(row.review_status))return false
   if(reviewStatusFilter.value!=='all'&&row.review_status!==reviewStatusFilter.value)return false
   if(reviewSeverityFilter.value!=='all'&&(row.severity||'未知')!==reviewSeverityFilter.value)return false
-  const term=reviewSearch.value.trim().toLowerCase()
+  const term=(reviewSearch.value||'').trim().toLowerCase()
   return !term||[row.title,row.cve,row.matched_keyword,row.from].some(v=>String(v||'').toLowerCase().includes(term))
 }
 function patchReviewRows(updates,deletedIds=[],deletedCves=[]){
@@ -252,6 +253,15 @@ async function bulkDelete(){
     const d=e.response?.data?.detail
     msg.error('批量删除失败：'+(typeof d==='string'?d:(d?JSON.stringify(d):e.message)))
   }finally{deleting.value=false}
+}
+const reviewExporting=ref(false)
+function reviewParams(){
+  return {status:reviewStatusFilter.value,ai_status:reviewAiStatusFilter.value,
+    severity:reviewSeverityFilter.value,ai_severity:reviewAiSeverityFilter.value,
+    q:reviewSearch.value||''}
+}
+function exportReviews(){
+  return downloadExcel('reviews',reviewParams(),'人工审核',reviewExporting)
 }
 const reviewHttp=axios.create({baseURL:'/api/v1/reviews'})
 const reviewAiRunning=ref(false),showReviewAiProgress=ref(false),reviewAiJob=ref({}),reviewAiSkill=ref(0)
@@ -312,9 +322,7 @@ async function loadReviews(silent=false){
   try{
     const d=(await reviewHttp.get('/page',{params:{
       page:reviewPagination.page,size:reviewPagination.pageSize,
-      status:reviewStatusFilter.value,ai_status:reviewAiStatusFilter.value,
-      severity:reviewSeverityFilter.value,ai_severity:reviewAiSeverityFilter.value,
-      q:reviewSearch.value
+      ...reviewParams()
     }})).data.data
     if(request!==reviewRequest)return
     const restore=silent?captureReviewScroll():null
@@ -561,17 +569,20 @@ async function load(){
   }catch(e){if(version===loadVersion)msg.error(e.message)}
   finally{if(version===loadVersion)loading.value=false}
 }
-async function exportMonitor(){
-  if(exporting.value)return
-  exporting.value=true
+function exportMonitor(){
+  return downloadExcel('vulnerabilities',monitorParams(),'漏洞监控',exporting)
+}
+async function downloadExcel(resource,params,name,busy){
+  if(busy.value)return
+  busy.value=true
   try{
-    const response=await axios.get('/api/v1/vulnerabilities/export.xlsx',{
-      params:monitorParams(),headers:manualAuth(),responseType:'blob',timeout:300000
+    const response=await axios.get('/api/v1/'+resource+'/export.xlsx',{
+      params,headers:manualAuth(),responseType:'blob',timeout:300000
     })
     const url=URL.createObjectURL(response.data)
     const link=document.createElement('a')
     link.href=url
-    link.download='漏洞监控_'+new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'})+'.xlsx'
+    link.download=name+'_'+new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'})+'.xlsx'
     document.body.appendChild(link)
     link.click()
     link.remove()
@@ -582,7 +593,7 @@ async function exportMonitor(){
       try{reason=JSON.parse(await e.response.data.text()).detail||reason}catch(_){}
     }
     msg.error('导出失败：'+reason)
-  }finally{exporting.value=false}
+  }finally{busy.value=false}
 }
 async function open(id){
   try{

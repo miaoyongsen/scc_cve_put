@@ -71,26 +71,43 @@ class Sheet:
         self.count += 1
 
 
-def workbook_response(groups, snapshots):
+def workbook_response(groups, snapshots, *, reviews=False):
     book = Workbook(write_only=True)
-    summary = Sheet(book, "漏洞监控",
-        ["组ID","等级","漏洞标题","内容类型","命中关键词","企业微信推送","CVE","来源","披露时间",
-         "采集时间","原始链接","来源记录数","已推送记录数","最近推送时间"],
-        [12,10,60,14,30,18,24,24,23,23,55,15,16,23])
+    id_label = "审核ID" if reviews else "组ID"
+    if reviews:
+        statuses = {"pending":"待审核", "queued":"等待发送", "recorded":"已记录·不推送", "rejected":"已忽略"}
+        summary = Sheet(book, "人工审核",
+            [id_label,"记录ID","审核状态","处理时间","漏洞标题","CVE","危害等级","AI 研判状态",
+             "AI 等级建议","AI 依据 URL","AI 核验说明","最近更新时间","命中关键词","审核原因",
+             "来源","采集时间","披露时间","原始链接"],
+            [12,12,18,23,60,24,12,16,16,55,55,23,30,25,24,23,23,55])
+    else:
+        summary = Sheet(book, "漏洞监控",
+            ["组ID","等级","漏洞标题","内容类型","命中关键词","企业微信推送","CVE","来源","披露时间",
+             "采集时间","原始链接","来源记录数","已推送记录数","最近推送时间"],
+            [12,10,60,14,30,18,24,24,23,23,55,15,16,23])
     detail = Sheet(book, "原始数据",
-        ["组ID","记录ID","CVE","来源","等级","漏洞标题","企业微信推送","推送时间","披露时间","采集时间",
+        [id_label,"记录ID","CVE","来源","等级","漏洞标题","企业微信推送","推送时间","披露时间","采集时间",
          "最后发现时间","命中关键词","原始链接","分段序号","描述","修复建议","全部参考链接","完整记录JSON"],
         [12,12,24,24,10,55,18,23,23,23,23,32,55,12,65,50,55,80])
     raw = Sheet(book, "采集快照",
-        ["组ID","记录ID","快照ID","运行编号","来源","原始CVE","原始等级","处理结果","处理原因","原始链接","分段序号","原始JSON"],
+        [id_label,"记录ID","快照ID","运行编号","来源","原始CVE","原始等级","处理结果","处理原因","原始链接","分段序号","原始JSON"],
         [12,12,12,14,22,24,12,25,40,55,12,85])
     ids = {}
     for group, rows in groups:
-        gid = group["id"]
-        summary.append([gid, group["severity"] or "未知", group["title"], "漏洞情报",
-            "、".join(group["matched_keywords"]), group["delivery_status"], group["cve"], group["from"],
-            local_time(group["disclosure"]), local_time(group["first_seen"]), first_link(group["references"]),
-            group["group_count"], group["group_sent_count"], local_time(group["wecom_sent_at"])])
+        gid = group["review_id"] if reviews else group["id"]
+        if reviews:
+            ai = group["ai_result"] or {}
+            summary.append([gid, group["id"], statuses[group["review_status"]], local_time(group["reviewed_at"]),
+                group["title"], group["cve"], group["severity"] or "未知", "已 AI 研判" if ai else "未 AI 研判",
+                ai.get("severity"), ai.get("evidence_url"), ai.get("verification"), local_time(ai.get("last_updated")),
+                "、".join(group["matched_keywords"]), group["matched_keyword"], group["from"],
+                local_time(group["first_seen"]), local_time(group["disclosure"]), first_link(group["references"])])
+        else:
+            summary.append([gid, group["severity"] or "未知", group["title"], "漏洞情报",
+                "、".join(group["matched_keywords"]), group["delivery_status"], group["cve"], group["from"],
+                local_time(group["disclosure"]), local_time(group["first_seen"]), first_link(group["references"]),
+                group["group_count"], group["group_sent_count"], local_time(group["wecom_sent_at"])])
         for row in rows:
             ids[row["key"]] = (gid, row["id"])
             fields = [parts(value) for value in (row["description"] or "", row["solutions"] or "",
@@ -116,7 +133,8 @@ def workbook_response(groups, snapshots):
                             snapshot.original_severity, snapshot.outcome, snapshot.reason, snapshot.url, n, chunk])
     for key in sorted(missing, key=ids.get):
         raw.append([*ids[key], None, None, "", "", "", "无匹配采集快照"])
+    filename = "reviews.xlsx" if reviews else "vulnerabilities.xlsx"
     output = BytesIO()
     book.save(output)
     return Response(output.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    headers={"Content-Disposition": 'attachment; filename="vulnerabilities.xlsx"', "Cache-Control":"no-store"})
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control":"no-store"})

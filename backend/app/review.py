@@ -81,14 +81,8 @@ def review_counts():
         return {"code":0,"data":_review_counts(db),"message":"success"}
 
 
-@router.get("/page")
-def review_page(page:int=1,size:int=20,status:str="pending",
-                ai_status:str="not_analyzed",severity:str="all",
-                ai_severity:str="all",q:str=""):
+def _review_query(status, ai_status, severity, ai_severity, q):
     from .review_ai import ReviewAIResult
-    import json
-    page=max(page,1)
-    size=min(max(size,1),500)
     if status not in (*REVIEW_QUEUE_STATUSES,"all"):
         raise HTTPException(422,"Invalid review status")
     if ai_status not in ("all","analyzed","not_analyzed"):
@@ -117,6 +111,50 @@ def review_page(page:int=1,size:int=20,status:str="pending",
             .outerjoin(ReviewAIResult,ReviewAIResult.vulnerability_id==Vulnerability.id)
             .where(*filters))
 
+    return query
+
+
+@router.get("/export.xlsx")
+def export_reviews(status:str="pending", ai_status:str="not_analyzed",
+                   severity:str="all", ai_severity:str="all", q:str=""):
+    from .core import RawCollectionItem
+    from .review_ai import ReviewAIResult
+    from .monitor_export import workbook_response
+
+    query = _review_query(status, ai_status, severity, ai_severity, q)
+    statement = query(Review, Vulnerability, ReviewAIResult).order_by(Review.id.desc())
+    with Session(engine) as db:
+        if engine.dialect.name == "sqlite":
+            db.execute(text("BEGIN"))
+
+        def records():
+            for review, vuln, ai in db.execute(statement.execution_options(yield_per=200)):
+                row = serialize(vuln)
+                row.update(review_id=review.id, review_status=review.status,
+                           reviewed_at=review.reviewed_at, matched_keyword=review.matched_keyword,
+                           manual_fields=review.manual_fields,
+                           ai_result=({column.name: getattr(ai, column.name)
+                                       for column in ReviewAIResult.__table__.columns} if ai else None))
+                yield row, [row]
+
+        def snapshots():
+            statement = select(RawCollectionItem).where(
+                RawCollectionItem.content_type=="vulnerability"
+            ).order_by(RawCollectionItem.id)
+            yield from db.scalars(statement.execution_options(yield_per=200))
+
+        return workbook_response(records(), snapshots(), reviews=True)
+
+
+@router.get("/page")
+def review_page(page:int=1,size:int=20,status:str="pending",
+                ai_status:str="not_analyzed",severity:str="all",
+                ai_severity:str="all",q:str=""):
+    from .review_ai import ReviewAIResult
+    import json
+    page=max(page,1)
+    size=min(max(size,1),500)
+    query = _review_query(status, ai_status, severity, ai_severity, q)
     with Session(engine) as db:
         total=db.scalar(query(func.count(Review.id))) or 0
         page=min(page,max(1,(total+size-1)//size))
