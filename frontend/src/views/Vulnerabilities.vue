@@ -1,4 +1,6 @@
-<template><div class="shell"><main><div class="head"><div><h2>漏洞监控</h2><n-text depth="3">WatchVuln 多源高价值漏洞情报</n-text></div><n-space><n-button type="info" :disabled="!checkedIds.length || schedulingBulkPush" :loading="schedulingBulkPush" @click="bulkPushAfterHour">批量推送（1小时后）（{{checkedIds.length}}）</n-button><n-text v-if="delayedPending" depth="3">延时待推送 {{delayedPending}} 条</n-text><n-button type="error" :disabled="!checkedIds.length" :loading="deleting" @click="bulkDelete">批量删除（{{checkedIds.length}}）</n-button><n-button :loading="enriching" @click="enrichOld">补全历史等级</n-button><n-button @click="openReviews">人工审核（{{pendingReviewCount}}）</n-button><n-button type="primary" :loading="refreshing" @click="refreshNow">立即采集</n-button><n-button @click="openManualCve">手动查询推送</n-button></n-space></div><n-space style="margin:20px 0"><n-input v-model:value="q" clearable placeholder="搜索标题 / CVE" @keyup.enter="load"/><n-select v-model:value="severity" multiple clearable placeholder="严重程度" style="width:130px" :options="options" @update:value="load"/><n-input v-model:value="source" clearable placeholder="来源" @keyup.enter="load"/><n-button @click="load">查询</n-button><n-text depth="3">共 {{total}} 组，当前显示 {{rows.length}} 组</n-text><n-text depth="3">每页</n-text><n-select :value="pageSize" :options="pageSizeOptions" style="width:110px" @update:value="changePageSize"/></n-space><div class="vulnerability-table-scroll"><n-data-table remote striped :row-key="row=>row.id" v-model:checked-row-keys="checkedIds" :columns="columns" :data="rows" :loading="loading" :scroll-x="1800" :single-line="false" size="small" :expanded-row-keys="expanded" @update:expanded-row-keys="expandRows" :pagination="pagination" @update:page="changePage" @update:page-size="changePageSize" @update:sorter="changeSorter"/></div><n-modal v-model:show="show" preset="card" :title="selected?.title||'漏洞详情'" style="width:min(850px,95vw)"><n-descriptions v-if="selected" bordered :column="2"><n-descriptions-item label="CVE">{{selected.cve||'--'}}</n-descriptions-item><n-descriptions-item label="严重程度">{{selected.severity}}</n-descriptions-item><n-descriptions-item label="来源">{{selected.from}}</n-descriptions-item><n-descriptions-item label="内容类型">{{contentLabel(selected)}}</n-descriptions-item><n-descriptions-item label="命中关键词"><n-space size="small"><n-tag v-for="kw in selected.matched_keywords||[]" :key="kw" size="small" type="info">{{kw}}</n-tag><span v-if="!(selected.matched_keywords||[]).length">—</span></n-space></n-descriptions-item><n-descriptions-item label="披露时间">{{formatDate(selected.disclosure)}}</n-descriptions-item><n-descriptions-item label="采集时间">{{formatDate(selected.first_seen)}}</n-descriptions-item><n-descriptions-item label="描述" :span="2"><div style="white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;max-height:340px;overflow:auto">{{selected.description||'暂无描述'}}</div></n-descriptions-item><n-descriptions-item label="原始数据" :span="2"><a v-if="rawLink(selected)" :href="rawLink(selected)" target="_blank" rel="noopener noreferrer">查看原始数据 ↗</a><span v-else>无原始链接</span></n-descriptions-item><n-descriptions-item label="修复建议" :span="2">{{selected.solutions}}</n-descriptions-item><n-descriptions-item v-if="selected.cve" label="完整 AI 研判" :span="2"><div style="white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;max-height:480px;overflow:auto">{{aiLoading?"正在加载……":aiDetail?.result||"暂无 AI 研判结果"}}</div></n-descriptions-item></n-descriptions></n-modal><n-modal v-model:show="showManualCve" preset="card" title="手动查询 CVE 并推送" style="width:min(650px,95vw)">
+<template><div class="shell"><main><div class="head"><div><h2>漏洞监控</h2><n-text depth="3">WatchVuln 多源高价值漏洞情报</n-text></div><n-space><n-button type="info" :disabled="!checkedIds.length || schedulingBulkPush" :loading="schedulingBulkPush" @click="bulkPushAfterHour">批量推送（1小时后）（{{checkedIds.length}}）</n-button><n-text v-if="delayedPending" depth="3">延时待推送 {{delayedPending}} 条</n-text><n-button type="error" :disabled="!checkedIds.length" :loading="deleting" @click="bulkDelete">批量删除（{{checkedIds.length}}）</n-button><n-button :loading="enriching" @click="enrichOld">补全历史等级</n-button><n-button @click="openReviews">人工审核（{{pendingReviewCount}}）</n-button><n-button type="primary" :loading="refreshing" @click="refreshNow">立即采集</n-button><n-button @click="openManualCve">手动查询推送</n-button></n-space></div><n-space style="margin:20px 0"><n-input v-model:value="q" clearable placeholder="搜索标题 / CVE" @keyup.enter="queryMonitor"/><n-select v-model:value="severity" multiple clearable placeholder="严重程度" style="width:130px" :options="options" @update:value="queryMonitor"/><n-input v-model:value="source" clearable placeholder="来源" @keyup.enter="queryMonitor"/><n-select v-model:value="delivery" clearable placeholder="企业微信推送" style="width:185px" :options="deliveryOptions" @update:value="queryMonitor"/>
+<n-button @click="queryMonitor">查询</n-button>
+<n-button secondary type="primary" :loading="exporting" :disabled="loading" @click="exportMonitor" title="导出全部筛选结果、各来源原始数据及采集快照">导出 Excel（含原始数据）</n-button><n-text depth="3">共 {{total}} 组，当前显示 {{rows.length}} 组</n-text><n-text depth="3">每页</n-text><n-select :value="pageSize" :options="pageSizeOptions" style="width:110px" @update:value="changePageSize"/></n-space><div class="vulnerability-table-scroll"><n-data-table remote striped :row-key="row=>row.id" v-model:checked-row-keys="checkedIds" :columns="columns" :data="rows" :loading="loading" :scroll-x="1800" :single-line="false" size="small" :expanded-row-keys="expanded" @update:expanded-row-keys="expandRows" :pagination="pagination" @update:page="changePage" @update:page-size="changePageSize" @update:sorter="changeSorter"/></div><n-modal v-model:show="show" preset="card" :title="selected?.title||'漏洞详情'" style="width:min(850px,95vw)"><n-descriptions v-if="selected" bordered :column="2"><n-descriptions-item label="CVE">{{selected.cve||'--'}}</n-descriptions-item><n-descriptions-item label="严重程度">{{selected.severity}}</n-descriptions-item><n-descriptions-item label="来源">{{selected.from}}</n-descriptions-item><n-descriptions-item label="内容类型">{{contentLabel(selected)}}</n-descriptions-item><n-descriptions-item label="命中关键词"><n-space size="small"><n-tag v-for="kw in selected.matched_keywords||[]" :key="kw" size="small" type="info">{{kw}}</n-tag><span v-if="!(selected.matched_keywords||[]).length">—</span></n-space></n-descriptions-item><n-descriptions-item label="披露时间">{{formatDate(selected.disclosure)}}</n-descriptions-item><n-descriptions-item label="采集时间">{{formatDate(selected.first_seen)}}</n-descriptions-item><n-descriptions-item label="描述" :span="2"><div style="white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;max-height:340px;overflow:auto">{{selected.description||'暂无描述'}}</div></n-descriptions-item><n-descriptions-item label="原始数据" :span="2"><a v-if="rawLink(selected)" :href="rawLink(selected)" target="_blank" rel="noopener noreferrer">查看原始数据 ↗</a><span v-else>无原始链接</span></n-descriptions-item><n-descriptions-item label="修复建议" :span="2">{{selected.solutions}}</n-descriptions-item><n-descriptions-item v-if="selected.cve" label="完整 AI 研判" :span="2"><div style="white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;max-height:480px;overflow:auto">{{aiLoading?"正在加载……":aiDetail?.result||"暂无 AI 研判结果"}}</div></n-descriptions-item></n-descriptions></n-modal><n-modal v-model:show="showManualCve" preset="card" title="手动查询 CVE 并推送" style="width:min(650px,95vw)">
   <n-space vertical :size="16">
     <n-text depth="3">输入 CVE 编号，查询标题和危害等级。查询成功且等级明确后，才能选择立即推送或等待下次合并推送。</n-text>
     <n-space align="center">
@@ -128,6 +130,9 @@ async function manualPush(action){
     q.value=code
     severity.value=[]
     source.value=''
+    delivery.value=null
+    pagination.page=1
+    checkedIds.value=[]
     page.value=1
     await load()
   }catch(e){msg.error(e.response?.data?.detail||e.message)}
@@ -533,7 +538,52 @@ const columns = computed(() => [
   { title: '采集时间', key: 'first_seen', sorter: true, sortOrder: columnSortOrder('first_seen'), width: 185, render: row => formatDate(row.first_seen) },
   { title: '原始数据', key: 'raw', width: 100, render: row => rawButton(row) }
 ])
-async function load(){loading.value=true;try{const r=await list({page:page.value,size:pageSize.value,grouped:true,sort_by:sortBy.value,sort_order:sortOrder.value,q:q.value,severity:severity.value.join(","),source:source.value});rows.value=r.data.list;expanded.value=[];related.value={};total.value=r.data.total;pagination.itemCount=total.value}catch(e){msg.error(e.message)}finally{loading.value=false}}
+const delivery=ref(null),exporting=ref(false)
+const deliveryOptions=[{label:'企业微信已推送',value:'sent'},{label:'企业微信未推送',value:'unsent'}]
+function monitorParams(){
+  return {sort_by:sortBy.value,sort_order:sortOrder.value,q:q.value||'',
+    severity:(severity.value||[]).join(','),source:source.value||'',
+    wecom_sent:delivery.value==null?undefined:delivery.value==='sent'}
+}
+function queryMonitor(){changePage(1)}
+let loadVersion=0
+async function load(){
+  const version=++loadVersion
+  loading.value=true
+  try{
+    const r=await list({...monitorParams(),page:page.value,size:pageSize.value,grouped:true})
+    if(version!==loadVersion)return
+    rows.value=r.data.list
+    expanded.value=[]
+    related.value={}
+    total.value=r.data.total
+    pagination.itemCount=total.value
+  }catch(e){if(version===loadVersion)msg.error(e.message)}
+  finally{if(version===loadVersion)loading.value=false}
+}
+async function exportMonitor(){
+  if(exporting.value)return
+  exporting.value=true
+  try{
+    const response=await axios.get('/api/v1/vulnerabilities/export.xlsx',{
+      params:monitorParams(),headers:manualAuth(),responseType:'blob',timeout:300000
+    })
+    const url=URL.createObjectURL(response.data)
+    const link=document.createElement('a')
+    link.href=url
+    link.download='漏洞监控_'+new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'})+'.xlsx'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(()=>URL.revokeObjectURL(url),1000)
+  }catch(e){
+    let reason=e.message
+    if(e.response?.data instanceof Blob){
+      try{reason=JSON.parse(await e.response.data.text()).detail||reason}catch(_){}
+    }
+    msg.error('导出失败：'+reason)
+  }finally{exporting.value=false}
+}
 async function open(id){
   try{
     selected.value=(await detail(id)).data

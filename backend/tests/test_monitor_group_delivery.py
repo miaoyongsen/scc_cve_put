@@ -69,3 +69,51 @@ def test_group_status_and_all_visible_sources(monitor):
     assert {row["id"]:row["delivery_status"] for row in ungrouped} == {
         first:"未推送", second:"已推送", third:"未推送", unsent:"未推送",
     }
+
+
+def test_monitor_delivery_filter_and_export(monitor):
+    import json
+    from io import BytesIO
+    from openpyxl import load_workbook
+
+    code = "CVE-2026-12345"
+    payload = json.dumps({"key":"first","body":"文"*40000}, ensure_ascii=False)
+    with Session(monitor) as db:
+        hidden = core.Vulnerability(key="hidden", title="Hidden", cve="CVE-2026-12346", wecom_sent=True)
+        db.add_all([
+            core.Vulnerability(key="first", title="=1+1", cve=code, source="A", severity="高危"),
+            core.Vulnerability(key="sent", title="Success", cve=code.lower(), source="B", wecom_sent=True),
+            core.Vulnerability(key="other", title="Other", cve="CVE-2026-12346", source="A"),
+            core.Vulnerability(key="single", title="Single", source="A"),
+            core.RawCollectionItem(run_id=8, payload=payload, original_severity="未知"),
+            core.RawCollectionItem(run_id=9, payload='{"key":"other"}'),
+            hidden,
+        ])
+        db.flush()
+        db.add(Review(vulnerability_id=hidden.id, status="pending"))
+        db.commit()
+    args = dict(source="A", sort_by="first_seen")
+    unsent = core.list_vulnerabilities(**args, grouped=True, wecom_sent=False, size=1)["data"]
+    assert unsent["total"] == 2 and len(unsent["list"]) == 1
+    sent = core.list_vulnerabilities(**args, grouped=True, wecom_sent=True)["data"]
+    assert sent["total"] == 1 and sent["list"][0]["cve"] == code
+    response = core.export_monitor(**args, wecom_sent=True, severity="高危", q=code)
+    book = load_workbook(BytesIO(response.body))
+    summary, detail, raw = book.worksheets
+    assert summary.max_row == 2 and summary["F2"].value == "已推送"
+    assert summary["C2"].data_type == "s"
+    assert {row[3] for row in list(detail.values)[1:]} == {"A","B"}
+    assert "".join(row[11] for row in list(raw.values)[1:] if row[3]) == payload
+    assert raw["H5"].value == "无匹配采集快照"
+
+
+def test_export_all_pages(monitor):
+    from io import BytesIO
+    from openpyxl import load_workbook
+
+    with Session(monitor) as db:
+        db.add_all(core.Vulnerability(key=str(i),title=str(i)) for i in range(505))
+        db.commit()
+    response = core.export_monitor(sort_by="first_seen", wecom_sent=False)
+    book = load_workbook(BytesIO(response.body), read_only=True)
+    assert [sum(1 for _ in sheet.rows) for sheet in book] == [506,506,506]

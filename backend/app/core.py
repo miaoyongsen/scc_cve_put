@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from pathlib import Path
 from pydantic import BaseModel, Field
-from sqlalchemy import create_engine, String, Text, Boolean, DateTime, Integer, select, func, or_, event
+from sqlalchemy import create_engine, String, Text, Boolean, DateTime, Integer, select, func, or_, event, case
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, Session, with_loader_criteria
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./cve.db")
@@ -502,9 +502,7 @@ def list_run_records(page:int=1,size:int=30,tier:str="",status:str="",q:str=""):
             "id":x.id,"created_at":x.created_at,"source":x.source,"title":x.title,
             "cve":x.cve,"tier":x.tier,"status":x.status,"detail":x.detail,"url":x.url} for x in rows]}}
 
-@app.get("/api/v1/vulnerabilities", dependencies=[Depends(auth)])
-def list_vulnerabilities(page:int=1,size:int=20,severity:str="",source:str="",q:str="",grouped:bool=False,sort_by:str="disclosure",sort_order:str="desc"):
-    page=max(page,1);size=min(max(size,1),500)
+def _monitor_query(severity, source, q, grouped, sort_by, sort_order, wecom_sent):
     sortable={"disclosure":Vulnerability.disclosure,"first_seen":Vulnerability.first_seen,"last_seen":Vulnerability.last_seen,"severity":Vulnerability.severity,"title":Vulnerability.title,"cve":Vulnerability.cve,"source":Vulnerability.source}
     sort_column=sortable.get(sort_by,Vulnerability.disclosure)
     sort_order="asc" if sort_order=="asc" else "desc"
@@ -514,117 +512,169 @@ def list_vulnerabilities(page:int=1,size:int=20,severity:str="",source:str="",q:
                      if engine.dialect.name=="sqlite" else Vulnerability.disclosure)
     ordering=(sort_column.asc() if sort_order=="asc" else sort_column.desc()).nullslast()
     from .review import Review
-    with Session(engine) as db:
-        # Review workflow and monitoring are distinct:
-        # - recorded: explicitly archived without a send
-        # - approved: visible only when this exact record has confirmed WeCom delivery
-        # Pending/queued/rejected and duplicate-only approvals are never monitoring rows.
-        hidden_ids=select(Review.vulnerability_id).join(
-            Vulnerability,Review.vulnerability_id==Vulnerability.id
-        ).where(
-            (Review.status!="recorded") &
-            ((Review.status!="approved") | (Vulnerability.wecom_sent.is_not(True)))
-        )
-        stmt=select(Vulnerability).where(Vulnerability.content_type=="vulnerability", ~Vulnerability.id.in_(hidden_ids))
-        if severity:
-            levels=[v for v in severity.split(",") if v in ("严重","高危","中危","低危","未知")]
-            if levels:stmt=stmt.where(Vulnerability.severity.in_(levels))
-        if source: stmt=stmt.where(Vulnerability.source==source)
-        if q:
-            like=f"%{q}%"
-            stmt=stmt.where(or_(Vulnerability.title.like(like),Vulnerability.cve.like(like),Vulnerability.key.like(like)))
+    # Review workflow and monitoring are distinct:
+    # - recorded: explicitly archived without a send
+    # - approved: visible only when this exact record has confirmed WeCom delivery
+    # Pending/queued/rejected and duplicate-only approvals are never monitoring rows.
+    hidden_ids=select(Review.vulnerability_id).join(
+        Vulnerability,Review.vulnerability_id==Vulnerability.id
+    ).where(
+        (Review.status!="recorded") &
+        ((Review.status!="approved") | (Vulnerability.wecom_sent.is_not(True)))
+    )
+    stmt=select(Vulnerability).where(Vulnerability.content_type=="vulnerability", ~Vulnerability.id.in_(hidden_ids))
+    visible = stmt
+    group_key=case((Vulnerability.cve!="",func.upper(Vulnerability.cve)),else_=func.concat("ID-",Vulnerability.id)) if engine.dialect.name!="sqlite" else case((Vulnerability.cve!="",func.upper(Vulnerability.cve)),else_=("ID-" + func.cast(Vulnerability.id,String)))
+    if wecom_sent is not None:
         if grouped:
-            # Group across the entire filtered result, not merely the current page.
-            # The earliest first_seen record is the parent; CVE-less items stay separate.
-            from sqlalchemy import case
-            group_key=case((Vulnerability.cve!="",func.upper(Vulnerability.cve)),else_=func.concat("ID-",Vulnerability.id)) if engine.dialect.name!="sqlite" else case((Vulnerability.cve!="",func.upper(Vulnerability.cve)),else_=("ID-" + func.cast(Vulnerability.id,String)))
-            ranked=select(
-                Vulnerability.id.label("vid"),
-                func.row_number().over(partition_by=group_key,order_by=(Vulnerability.first_seen.asc(),Vulnerability.id.asc())).label("rn"),
-                func.count().over(partition_by=group_key).label("group_count"),
-                func.sum(case(
-                    (Vulnerability.wecom_sent.is_(True), 1),else_=0
-                )).over(partition_by=group_key).label("group_sent_count"),
-                func.max(case((Vulnerability.wecom_sent.is_(True),Vulnerability.wecom_sent_at),else_=None)).over(partition_by=group_key).label("group_sent_at")
-            )
-            # Apply search filters to the grouping result, keeping all matching sources.
-            ranked=ranked.where(*stmt._where_criteria).subquery()
-            parents=select(Vulnerability,ranked.c.group_count,ranked.c.group_sent_count,ranked.c.group_sent_at).join(ranked,Vulnerability.id==ranked.c.vid).where(ranked.c.rn==1)
+            sent_groups = visible.with_only_columns(group_key).where(Vulnerability.wecom_sent.is_(True))
+            delivered = group_key.in_(sent_groups)
+        else:
+            delivered = Vulnerability.wecom_sent.is_(True)
+        stmt = stmt.where(delivered if wecom_sent else ~delivered)
+    if severity:
+        levels=[v for v in severity.split(",") if v in ("严重","高危","中危","低危","未知")]
+        if levels:stmt=stmt.where(Vulnerability.severity.in_(levels))
+    if source: stmt=stmt.where(Vulnerability.source==source)
+    if q:
+        like=f"%{q}%"
+        stmt=stmt.where(or_(Vulnerability.title.like(like),Vulnerability.cve.like(like),Vulnerability.key.like(like)))
+    if grouped:
+        # Group across the entire filtered result, not merely the current page.
+        # The earliest first_seen record is the parent; CVE-less items stay separate.
+        ranked=select(
+            Vulnerability.id.label("vid"),
+            func.row_number().over(partition_by=group_key,order_by=(Vulnerability.first_seen.asc(),Vulnerability.id.asc())).label("rn"),
+            func.count().over(partition_by=group_key).label("group_count"),
+            func.sum(case(
+                (Vulnerability.wecom_sent.is_(True), 1),else_=0
+            )).over(partition_by=group_key).label("group_sent_count"),
+            func.max(case((Vulnerability.wecom_sent.is_(True),Vulnerability.wecom_sent_at),else_=None)).over(partition_by=group_key).label("group_sent_at")
+        )
+        # Apply search filters to the grouping result, keeping all matching sources.
+        ranked=ranked.where(*stmt._where_criteria).subquery()
+        parents=select(Vulnerability,ranked.c.group_count,ranked.c.group_sent_count,ranked.c.group_sent_at).join(ranked,Vulnerability.id==ranked.c.vid).where(ranked.c.rn==1)
+        return parents, ordering, visible, stmt
+    return stmt, ordering, visible, stmt
+
+
+def _monitor_groups(db, records, visible, stmt):
+    # Merge recorded matches across visible source records for each CVE.
+    # Never recompute from today's keyword configuration for old rows.
+    import json
+    group_matches={}
+    cves=list({v.cve.upper() for v,_,_,_ in records if v.cve})
+    for offset in range(0,len(cves),300):
+        chunk=cves[offset:offset+300]
+        siblings=db.execute(
+            select(Vulnerability.cve,Vulnerability.matched_keywords)
+            .where(func.upper(Vulnerability.cve).in_(chunk),*stmt._where_criteria)
+            .order_by(Vulnerability.first_seen.asc(),Vulnerability.id.asc())
+        ).all()
+        for cve_value,keywords_json in siblings:
+            matched=group_matches.setdefault(cve_value.upper(),[])
+            for keyword in json.loads(keywords_json or "[]"):
+                if keyword.casefold() not in {value.casefold() for value in matched}:
+                    matched.append(keyword)
+    # Group state must cover the SAME visible siblings as the expanded
+    # /related endpoint. The page's severity/source/search filters only
+    # select which CVE groups appear, not which sibling deliveries count.
+    # Example: an old 'unknown' source was successfully delivered while
+    # the currently filtered 'critical' source was not; show sent.
+    group_totals={}
+    for offset in range(0,len(cves),300):
+        chunk=cves[offset:offset+300]
+        grouped_counts=db.execute(
+            select(
+                func.upper(Vulnerability.cve),
+                func.count(Vulnerability.id),
+                func.sum(case((Vulnerability.wecom_sent.is_(True),1),else_=0)),
+                func.max(case((Vulnerability.wecom_sent.is_(True),Vulnerability.wecom_sent_at),else_=None)),
+            ).where(
+                func.upper(Vulnerability.cve).in_(chunk),
+                *visible._where_criteria,
+            ).group_by(func.upper(Vulnerability.cve))
+        ).all()
+        for code,sibling_total,success_count,latest_sent in grouped_counts:
+            group_totals[code]=(int(sibling_total),int(success_count or 0),latest_sent)
+    # Queue membership is separate from confirmed delivery. The CVE group
+    # is sent if any visible source record has confirmed delivery.
+    from .bulk_delayed_push import DelayedBulkPush
+    from .manual_cve_push import ManualCVEQueue
+    group_cves={v.cve.upper() for v,_,_,_ in records if v.cve}
+    pending_cves=set()
+    pending_keys=set(db.scalars(select(CVEDigestQueue.vuln_key).where(
+        CVEDigestQueue.vuln_key.in_([v.key for v,_,_,_ in records]))).all()) if records else set()
+    if group_cves:
+        pending_cves.update(db.scalars(select(CVEDigestQueue.cve).where(CVEDigestQueue.cve.in_(group_cves))).all())
+        pending_cves.update(db.scalars(select(DelayedBulkPush.cve).where(
+            DelayedBulkPush.cve.in_(group_cves),
+            DelayedBulkPush.status.in_(("queued","sending")))).all())
+        pending_cves.update(db.scalars(select(ManualCVEQueue.cve).where(
+            ManualCVEQueue.cve.in_(group_cves),
+            ManualCVEQueue.status=="queued")).all())
+    output=[]
+    for v,count,sent_count,sent_at in records:
+        item=serialize(v)
+        if v.cve:
+            item["matched_keywords"]=group_matches.get(v.cve.upper(),item["matched_keywords"])
+        # For CVEs include all visible source records, even if they
+        # don't match the current page's severity/source filters.
+        true_count,true_sent,true_last=group_totals.get(
+            v.cve.upper(),(count,int(sent_count or 0),sent_at)
+        ) if v.cve else (count,int(sent_count or 0),sent_at)
+        item["group_count"]=true_count
+        item["group_sent_count"]=true_sent
+        pending=v.key in pending_keys or bool(v.cve and v.cve.upper() in pending_cves)
+        item["pending_push"]=pending
+        item["wecom_sent"]=true_sent>0
+        item["delivery_status"]="已推送" if item["wecom_sent"] else "未推送"
+        item["wecom_sent_at"]=true_last if item["wecom_sent"] else None
+        output.append(item)
+    return output
+
+
+@app.get("/api/v1/vulnerabilities/export.xlsx", dependencies=[Depends(auth)])
+def export_monitor(severity:str="", source:str="", q:str="", sort_by:str="disclosure",
+                   sort_order:str="desc", wecom_sent:Optional[bool]=None):
+    from .monitor_export import workbook_response
+    parents, ordering, visible, matches = _monitor_query(
+        severity, source, q, True, sort_by, sort_order, wecom_sent)
+    with Session(engine) as db:
+        if engine.dialect.name == "sqlite":
+            db.execute(text("BEGIN"))
+        def batches():
+            query = parents.order_by(ordering, Vulnerability.id.desc()).execution_options(yield_per=300)
+            for records in db.execute(query).partitions(300):
+                groups = _monitor_groups(db, records, visible, matches)
+                codes = {r["cve"].upper(): r["id"] for r in groups if r["cve"]}
+                singles = [r["id"] for r in groups if not r["cve"]]
+                details = visible.where(or_(func.upper(Vulnerability.cve).in_(codes),
+                                            Vulnerability.id.in_(singles)))
+                for_group = {}
+                for row in db.scalars(details.order_by(Vulnerability.first_seen, Vulnerability.id)):
+                    parent = codes[row.cve.upper()] if row.cve else row.id
+                    for_group.setdefault(parent, []).append(serialize(row))
+                for group in groups:
+                    yield group, for_group[group["id"]]
+
+        snapshots = select(RawCollectionItem).where(
+            RawCollectionItem.content_type=="vulnerability"
+        ).order_by(RawCollectionItem.id).execution_options(yield_per=200)
+        return workbook_response(batches(), db.scalars(snapshots))
+
+
+@app.get("/api/v1/vulnerabilities", dependencies=[Depends(auth)])
+def list_vulnerabilities(page:int=1,size:int=20,severity:str="",source:str="",q:str="",grouped:bool=False,sort_by:str="disclosure",sort_order:str="desc",wecom_sent:Optional[bool]=None):
+    page=max(page,1);size=min(max(size,1),500)
+    stmt, ordering, visible, matches = _monitor_query(
+        severity, source, q, grouped, sort_by, sort_order, wecom_sent)
+    with Session(engine) as db:
+        if grouped:
+            parents = stmt
             total=db.scalar(select(func.count()).select_from(parents.subquery()))
             records=db.execute(parents.order_by(ordering,Vulnerability.id.desc()).offset((page-1)*size).limit(size)).all()
-            # Merge recorded matches across visible source records for each CVE.
-            # Never recompute from today's keyword configuration for old rows.
-            import json
-            group_matches={}
-            cves=list({v.cve.upper() for v,_,_,_ in records if v.cve})
-            for offset in range(0,len(cves),300):
-                chunk=cves[offset:offset+300]
-                siblings=db.execute(
-                    select(Vulnerability.cve,Vulnerability.matched_keywords)
-                    .where(func.upper(Vulnerability.cve).in_(chunk),*stmt._where_criteria)
-                    .order_by(Vulnerability.first_seen.asc(),Vulnerability.id.asc())
-                ).all()
-                for cve_value,keywords_json in siblings:
-                    matched=group_matches.setdefault(cve_value.upper(),[])
-                    for keyword in json.loads(keywords_json or "[]"):
-                        if keyword.casefold() not in {value.casefold() for value in matched}:
-                            matched.append(keyword)
-            # Group state must cover the SAME visible siblings as the expanded
-            # /related endpoint. The page's severity/source/search filters only
-            # select which CVE groups appear, not which sibling deliveries count.
-            # Example: an old 'unknown' source was successfully delivered while
-            # the currently filtered 'critical' source was not; show sent.
-            group_totals={}
-            for offset in range(0,len(cves),300):
-                chunk=cves[offset:offset+300]
-                grouped_counts=db.execute(
-                    select(
-                        func.upper(Vulnerability.cve),
-                        func.count(Vulnerability.id),
-                        func.sum(case((Vulnerability.wecom_sent.is_(True),1),else_=0)),
-                        func.max(case((Vulnerability.wecom_sent.is_(True),Vulnerability.wecom_sent_at),else_=None)),
-                    ).where(
-                        func.upper(Vulnerability.cve).in_(chunk),
-                        Vulnerability.content_type=="vulnerability",
-                        ~Vulnerability.id.in_(hidden_ids),
-                    ).group_by(func.upper(Vulnerability.cve))
-                ).all()
-                for code,sibling_total,success_count,latest_sent in grouped_counts:
-                    group_totals[code]=(int(sibling_total),int(success_count or 0),latest_sent)
-            # Queue membership is separate from confirmed delivery. The CVE group
-            # is sent if any visible source record has confirmed delivery.
-            from .bulk_delayed_push import DelayedBulkPush
-            from .manual_cve_push import ManualCVEQueue
-            group_cves={v.cve.upper() for v,_,_,_ in records if v.cve}
-            pending_cves=set()
-            pending_keys=set(db.scalars(select(CVEDigestQueue.vuln_key).where(
-                CVEDigestQueue.vuln_key.in_([v.key for v,_,_,_ in records]))).all()) if records else set()
-            if group_cves:
-                pending_cves.update(db.scalars(select(CVEDigestQueue.cve).where(CVEDigestQueue.cve.in_(group_cves))).all())
-                pending_cves.update(db.scalars(select(DelayedBulkPush.cve).where(
-                    DelayedBulkPush.cve.in_(group_cves),
-                    DelayedBulkPush.status.in_(("queued","sending")))).all())
-                pending_cves.update(db.scalars(select(ManualCVEQueue.cve).where(
-                    ManualCVEQueue.cve.in_(group_cves),
-                    ManualCVEQueue.status=="queued")).all())
-            output=[]
-            for v,count,sent_count,sent_at in records:
-                item=serialize(v)
-                if v.cve:
-                    item["matched_keywords"]=group_matches.get(v.cve.upper(),item["matched_keywords"])
-                # For CVEs include all visible source records, even if they
-                # don't match the current page's severity/source filters.
-                true_count,true_sent,true_last=group_totals.get(
-                    v.cve.upper(),(count,int(sent_count or 0),sent_at)
-                ) if v.cve else (count,int(sent_count or 0),sent_at)
-                item["group_count"]=true_count
-                item["group_sent_count"]=true_sent
-                pending=v.key in pending_keys or bool(v.cve and v.cve.upper() in pending_cves)
-                item["pending_push"]=pending
-                item["wecom_sent"]=true_sent>0
-                item["delivery_status"]="已推送" if item["wecom_sent"] else "未推送"
-                item["wecom_sent_at"]=true_last if item["wecom_sent"] else None
-                output.append(item)
+            output = _monitor_groups(db, records, visible, matches)
             return {"code":0,"data":{"list":output,"total":total,"page":page,"size":size},"message":"success"}
         total=db.scalar(select(func.count()).select_from(stmt.subquery()))
         rows=db.scalars(stmt.order_by(ordering,Vulnerability.id.desc()).offset((page-1)*size).limit(size)).all()
