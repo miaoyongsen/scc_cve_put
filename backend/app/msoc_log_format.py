@@ -153,7 +153,7 @@ def render_delivery(row):
             sources = bucket.setdefault((original, text), [])
             if key not in sources:
                 sources.append(key)
-        lines = ["## MSOC 安全告警通知"]
+        lines = ["## MSOC告警提醒"]
         tickets = values.get("工单编号", {})
         linked = [_ticket_link(text) for _, text in tickets if text]
         linked = [link for link in linked if link]
@@ -177,7 +177,7 @@ def render_delivery(row):
         return "\n\n".join(lines)
     except Exception:
         # A malformed payload must not prevent other records from being delivered.
-        return "## MSOC 安全告警通知\n\n**原始内容**\n" + _display(str(raw))
+        return "## MSOC告警提醒\n\n**原始内容**\n" + _display(str(raw))
 
 
 # Route on the exact top-level keys, not on the words inside a log.
@@ -207,7 +207,7 @@ def classify_payload(raw):
 def render_manual_delivery(row):
     """Fixed template for a manually escalated ISM ticket."""
     fields = dict(json.loads(row["content"], object_pairs_hook=_ObjectPairs))
-    lines = ["## MSOC 人工升级情报通知"]
+    lines = ["## MSOC告警提醒"]
     for key, label in (
         ("ticket_identifier", "工单编号"),
         ("priority", "告警等级"),
@@ -294,7 +294,7 @@ def _render_vendor_analysis(text):
 
 def _render_vendor_auto(parts):
     priority, cause, ticket, escalation, url, body = parts
-    lines = ["## MSOC AI 自动升级情报通知"]
+    lines = ["## MSOC告警提醒"]
     for label, value in (
         ("工单编号", ticket), ("告警等级", priority), ("告警状态", cause),
         ("升级事件", escalation),
@@ -342,8 +342,7 @@ def render_routed_delivery(row, kind=None):
         parts = _vendor_parts(fields["logdata"])
         if parts is not None:
             return _render_vendor_auto(parts)
-        return render_delivery(row).replace("## MSOC 安全告警通知",
-                                            "## MSOC AI 自动升级情报通知", 1)
+        return render_delivery(row)
     raise ValueError("MSOC 请求体格式异常")
 
 
