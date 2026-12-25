@@ -35,7 +35,7 @@ def test_mde_fields_aliases_and_source_times():
 
 def test_missing_fields_unknown_and_unstructured():
     body = render_delivery(item({"logdata": "first line\nsecond line"}))
-    assert "MSOC 安全告警通知" in body and "未知" not in body
+    assert "MSOC告警提醒" in body and "未知" not in body
     assert "平台接收时间" not in body and "16:02:00" not in body
     assert "first line\nsecond line" in body
     body = render_delivery(item({"logdata": "new field: X\nnew field: Y\naccount: A\nuser_name: B"}))
@@ -151,10 +151,10 @@ def test_exact_outer_keys_classify_the_two_schemas():
 
 def test_two_templates_and_generated_manual_ticket_link():
     auto = render_routed_delivery(item({"logdata": "title: example\nseverity: Medium\nnew field: custom"}))
-    assert auto.startswith("## MSOC AI 自动升级情报通知")
+    assert auto.startswith("## MSOC告警提醒")
     assert "**new field**：custom" in auto
     manual = render_routed_delivery(item(manual_payload()))
-    assert manual.startswith("## MSOC 人工升级情报通知")
+    assert manual.startswith("## MSOC告警提醒")
     assert "**工单编号**：T-99" in manual
     assert '**告警等级**：<font color="warning">高危</font>' in manual
     assert "**告警状态**：Escalated" in manual
