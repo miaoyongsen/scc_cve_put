@@ -7,13 +7,15 @@
         <n-button :loading="exporting" :disabled="busy || deleting" @click="download">导出</n-button>
       </n-space>
     </template>
-    <n-data-table allow-checking-not-loaded :columns="columns" :data="rows" :loading="busy || deleting" :row-key="row=>row.id"
+    <div class="pager">
+      <span>共 {{ total }} 条，第 {{ page }} / {{ Math.max(1, Math.ceil(total / pageSize)) }} 页</span>
+      <n-pagination :page="page" :page-size="pageSize" :item-count="total" :disabled="busy || deleting"
+        :page-sizes="[20, 50, 100, 200, 500]" show-size-picker show-quick-jumper
+        @update:page="load" @update:page-size="size => load(1, size)" />
+    </div>
+    <n-data-table ref="table" virtual-scroll :max-height="560" allow-checking-not-loaded :columns="columns" :data="rows" :loading="busy || deleting" :row-key="row=>row.id"
       :checked-row-keys="selected" @update:checked-row-keys="updateSelection"
       :scroll-x="columns.reduce((sum,col)=>sum+col.width,0)" :single-line="false" />
-    <div class="pager">
-      <span>共 {{ total }} 条</span>
-      <n-pagination :page="page" :page-size="20" :item-count="total" :disabled="busy || deleting" @update:page="load"/>
-    </div>
   </n-card>
   <n-modal v-model:show="visible" preset="card" title="导入漏扫记录" style="width:min(460px,94vw)"
     :mask-closable="!saving" :closable="!saving" :close-on-esc="!saving">
@@ -70,7 +72,7 @@ async function removeSelected() {
     const result = await deleteScanRecords(ids)
     selected.value = []
     message.success('已删除 ' + result.deleted + ' 条漏扫记录')
-    await load(Math.min(page.value, Math.max(1, Math.ceil((total.value - result.deleted) / 20))))
+    await load(Math.min(page.value, Math.max(1, Math.ceil((total.value - result.deleted) / pageSize.value))))
   } catch (e) {
     message.error(e.response?.data?.detail || '未能确认删除结果，请刷新核对')
     selected.value = []
@@ -80,15 +82,16 @@ async function removeSelected() {
   }
 }
 
-const page = ref(1), total = ref(0), rows = ref([]), columns = ref([])
+const table = ref(null)
+const page = ref(1), pageSize = ref(500), total = ref(0), rows = ref([]), columns = ref([])
 const busy = ref(false), exporting = ref(false), visible = ref(false), saving = ref(false)
 const month = ref(null), scanType = ref(null)
 const file = ref(null), sheet = ref(''), error = ref('')
 
-async function load(target) {
+async function load(target, size = pageSize.value) {
   busy.value = true
   try {
-    const data = await scanRecords(target)
+    const data = await scanRecords(target, size)
     columns.value = data.headers.map(title => ({
       key: title, title, fixed: ['漏扫月份', '漏扫类型', '#'].includes(title) ? 'left' : undefined,
       width: title === '#' ? 64 : title === '漏扫月份' ? 110 : title === '漏扫类型' ? 96 : ['Finding Name','Description','Recommendation','Plugin Output','Affected Hosts'].includes(title) ? 320 : 190,
@@ -97,7 +100,9 @@ async function load(target) {
     columns.value.unshift({ type: 'selection', fixed: 'left', width: 44 })
     rows.value = data.items
     total.value = data.total
+    pageSize.value = size
     page.value = target
+    table.value?.scrollTo({ top: 0 })
   } catch {
     message.error('读取漏扫记录失败，请刷新页面')
   } finally {
@@ -155,6 +160,6 @@ onMounted(() => load(1))
 <style scoped>
 .batch { display:flex; gap:18px; flex-wrap:wrap }
 .batch > div { display:grid; gap:6px }
-.pager { display:flex; justify-content:space-between; align-items:center; margin-top:16px; flex-wrap:wrap; gap:10px }
+.pager { display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; flex-wrap:wrap; gap:10px }
 input { max-width:100% }
 </style>

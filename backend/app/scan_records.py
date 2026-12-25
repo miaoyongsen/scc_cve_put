@@ -157,7 +157,7 @@ def bulk_delete(selection: ScanSelection):
 
 
 @router.get("")
-def list_records(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)):
+def list_records(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=500)):
     with Session(engine) as db:
         total = db.scalar(select(func.count()).select_from(ScanRecord))
         query = select(ScanRecord).order_by(ScanRecord.id.desc()).offset((page-1)*page_size).limit(page_size)
