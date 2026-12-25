@@ -1003,6 +1003,13 @@ def get_log_detail(month: str, record_id: int):
         return {"code": 0, "data": _delivery_dict(row)}
 
 
+@router.get("/receipt-logs/{request_id}/body")
+def receipt_body(request_id: str):
+    from .msoc_receipts import read_request_body
+
+    return {"data": read_request_body(_config().db_path, request_id)}
+
+
 @router.get("/receipt-logs")
 def receipt_logs(
     backup: int = Query(0, ge=0, le=5),
