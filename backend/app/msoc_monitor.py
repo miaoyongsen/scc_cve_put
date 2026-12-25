@@ -502,8 +502,7 @@ def _send_deliveries(deliveries, webhook, normal_enabled=True, error_enabled=Tru
                     delivery.attempt_count = (delivery.attempt_count or 0) + 1
             db.commit()
 
-        body = "## MSOC 新增日志（" + str(len(group)) + " 条）\n\n"
-        body += "\n\n".join(item[1] for item in group)
+        body = "\n\n".join(item[1] for item in group)
         try:
             for part in split_markdown(body, MAX_MESSAGE_BYTES):
                 _send_markdown(webhook, part)
