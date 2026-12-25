@@ -1,8 +1,9 @@
 """Excel scan findings, independent of the managed vulnerability register."""
 from datetime import datetime
+import csv
 import hashlib
 import json
-from io import BytesIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from typing import Annotated, Literal
 from zipfile import ZipFile
@@ -20,7 +21,8 @@ from sqlalchemy import String, text
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from .scan_dedup import HISTORY, analyze, identifiers, target
+from .scan_csv import csv_field, csv_rows
+from .scan_dedup import HISTORY, analyze, identifiers, report_fields, target
 from .core import Base, auth, engine
 from .tabular_import import MAX_BYTES, normalize_header
 
@@ -28,9 +30,10 @@ router = APIRouter(prefix="/api/v1/scan-records", dependencies=[Depends(auth)])
 HEADERS = ("#", "Category", "Severity", "Status", "CVE", "Finding Name",
            "Historical Appearance", "First Discovery", "Days Outstanding",
            "Description", "Recommendation", "Affected Hosts", "Affected Ports",
-           "Plugin Output", "Source", "Owner", "Team")
+           "Plugin Output", "Source", "Owner", "Team", "Scan Date", "Region")
 DISPLAY_HEADERS = ("漏扫月份", "漏扫类型") + HEADERS
 LABELS = {normalize_header(h): h for h in HEADERS[1:]}
+LABELS.update({"rawscanresult": "Plugin Output", "advice": "Recommendation", "port": "Affected Ports"})
 LABELS.update({"recommendations": "Recommendation",
                "historicalappearances": HEADERS[6], "historicalappearancecount": HEADERS[6]})
 
@@ -122,6 +125,31 @@ def parse_rows(rows, severity):
     return records, skipped
 
 
+def read_upload(file, sheet_name, severity="", parser=parse_rows):
+    filename = file.filename or ""
+    ext = Path(filename).suffix.lower()
+    if ext not in (".xlsx", ".xlsm", ".xls", ".csv"):
+        raise HTTPException(415, "请选择 Excel 或 CSV 文件")
+    data = file.file.read(MAX_BYTES + 1)
+    if not data or len(data) > MAX_BYTES:
+        raise HTTPException(413, "文件不能为空，最大 20 MB")
+    try:
+        if ext == ".csv":
+            return "CSV", parser(csv_rows(data), severity)
+        return read_excel(data, sheet_name.strip(), severity, parser)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(422, "无法读取表格，请检查文件格式、编码或是否加密") from exc
+
+
+def scan_date(value):
+    date = value.strip().split(" ")[0].replace("/", "-").replace(".", "-")
+    date = date.replace("年", "-").replace("月", "-").rstrip("日-")
+    fmt = "%Y-%m" if date.count("-") == 1 else "%Y-%m-%d"
+    return datetime.strptime(date, fmt).strftime(fmt)
+
+
 @router.post("/import")
 def import_records(
     file: UploadFile = File(...),
@@ -130,18 +158,17 @@ def import_records(
     scan_month: str = Form(..., pattern=r"^[1-9][0-9]{3}-(0[1-9]|1[0-2])$"),
     scan_type: Literal["内网", "外网"] = Form(...),
 ):
-    if Path(file.filename or "").suffix.lower() not in (".xlsx", ".xlsm", ".xls"):
-        raise HTTPException(415, "请选择 .xlsx、.xls 或 .xlsm 文件")
-    data = file.file.read(MAX_BYTES + 1)
-    if not data or len(data) > MAX_BYTES:
-        raise HTTPException(413, "文件不能为空，最大 20 MB")
-    try:
-        title, (records, skipped) = read_excel(data, sheet_name, severity)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(422, "无法读取 Excel，请检查文件格式或是否加密") from exc
+    title, (records, skipped) = read_upload(file, sheet_name, severity)
     for record in records:
+        value = record["fields"].get("Scan Date", "").strip()
+        if value:
+            try:
+                date = scan_date(value)
+            except ValueError:
+                raise HTTPException(422, f"无法识别 Scan Date「{value[:40]}」，请使用 YYYY-MM 或 YYYY-MM-DD")
+            if date[:7] != scan_month:
+                raise HTTPException(422, f"Scan Date「{date}」与所选月份不一致，请按月导入")
+            record["fields"]["Scan Date"] = date
         record["fields"].update({"漏扫月份": scan_month, "漏扫类型": scan_type})
     with Session(engine) as db, db.begin():
         db.execute(insert(ScanRecord), records)
@@ -167,41 +194,66 @@ def list_records(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le
     with Session(engine) as db:
         total = db.scalar(select(func.count()).select_from(ScanRecord))
         query = select(ScanRecord).order_by(ScanRecord.id.desc()).offset((page-1)*page_size).limit(page_size)
-        return {"headers": DISPLAY_HEADERS, "total": total,
-                "items": [{**r.fields, "id": r.id, "#": r.id} for r in db.scalars(query)]}
+        return {"headers": HISTORY, "total": total,
+                "items": [{**report_fields(r.fields), "id": r.id, "details": {"#": r.id, **r.fields}} for r in db.scalars(query)]}
 
 
-@router.get("/export")
-def export_records():
-    book = Workbook(write_only=True)
-    sheet = book.create_sheet("漏扫记录")
-    sheet.freeze_panes = "D2"
+def add_sheet(book, title, headers):
+    sheet = book.create_sheet(title)
+    sheet.freeze_panes = "A2"
     header = []
-    for i, h in enumerate(DISPLAY_HEADERS, 1):
+    for i, h in enumerate(headers, 1):
         sheet.column_dimensions[get_column_letter(i)].width = (
-            42 if h in ("Finding Name", "Description", "Recommendation", "Affected Hosts", "Plugin Output") else 23
+            45 if h in ("Finding Name", "Description", "Recommendation", "Affected Hosts",
+                        "Plugin Output", "Raw Scan Result", "Advice") else 23
         )
         cell = WriteOnlyCell(sheet, value=h)
         cell.font = Font(bold=True, color="FFFFFF")
         cell.fill = PatternFill("solid", fgColor="24476A")
         header.append(cell)
     sheet.append(header)
-    with Session(engine) as db:
-        query = select(ScanRecord.id, ScanRecord.fields).order_by(ScanRecord.id).execution_options(yield_per=200)
-        for record_id, fields in db.execute(query):
-            row = []
-            for h in DISPLAY_HEADERS:
-                if h == "#":
-                    row.append(record_id)
-                    continue
-                cell = WriteOnlyCell(sheet, value=fields.get(h, ""))
-                cell.data_type = "s"  # Preserve formula-like plugin output as plain text.
-                row.append(cell)
-            sheet.append(row)
+    return sheet
+
+
+def append_text(sheet, headers, fields):
+    cells = []
+    for h in headers:
+        cell = WriteOnlyCell(sheet, value=str(fields.get(h, "")))
+        cell.data_type = "s"
+        cells.append(cell)
+    sheet.append(cells)
+
+
+def export_table(rows, fmt, history=False):
+    name = "scan-history" if history else "scan-records"
+    if fmt == "csv":
+        stream = StringIO(newline="")
+        writer = csv.writer(stream)
+        writer.writerow(HISTORY)
+        for fields in rows:
+            values = report_fields(fields)
+            # Avoid spreadsheet formula evaluation when opening untrusted scan results.
+            writer.writerow([csv_field(values[h]) for h in HISTORY])
+        return Response(stream.getvalue().encode("utf-8-sig"), media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="{name}.csv"'})
+    book = Workbook(write_only=True)
+    sheet = add_sheet(book, "历史漏扫记录" if history else "漏扫记录", HISTORY)
+    raw = None if history else add_sheet(book, "原始详情", DISPLAY_HEADERS)
+    for fields in rows:
+        append_text(sheet, HISTORY, report_fields(fields))
+        if raw is not None:
+            append_text(raw, DISPLAY_HEADERS, fields)
     output = BytesIO()
     book.save(output)
     return Response(output.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    headers={"Content-Disposition": 'attachment; filename="scan-records.xlsx"'})
+                    headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'})
+
+
+@router.get("/export")
+def export_records(fmt: Literal["xlsx", "csv"] = "xlsx"):
+    with Session(engine) as db:
+        query = select(ScanRecord).order_by(ScanRecord.id.desc()).execution_options(yield_per=200)
+        return export_table(({"#": r.id, **r.fields} for r in db.scalars(query)), fmt)
 
 
 class ScanHistory(Base):
@@ -242,11 +294,8 @@ def parse_history(rows, _):
                 else "" for h in HISTORY}
         if not any(data.values()):
             continue
-        date = data["Scan Date"].split(" ")[0].replace("/", "-").replace(".", "-")
-        date = date.replace("年", "-").replace("月", "-").rstrip("日-")
         try:
-            fmt = "%Y-%m" if date.count("-") == 1 else "%Y-%m-%d"
-            data["Scan Date"] = datetime.strptime(date, fmt).strftime(fmt)
+            data["Scan Date"] = scan_date(data["Scan Date"])
         except ValueError:
             raise HTTPException(422, f"第 {n} 行 Scan Date 请使用 YYYY-MM 或 YYYY-MM-DD")
         if not target(data) or not identifiers(data):
@@ -277,17 +326,19 @@ def save_history(db, scope, rows, origin):
 @router.post("/history/import")
 def import_history(file: UploadFile = File(...), sheet_name: str = Form(""),
                    scan_type: Literal["内网", "外网"] = Form(...)):
-    data = file.file.read(MAX_BYTES + 1)
-    if not data or len(data) > MAX_BYTES:
-        raise HTTPException(413, "文件不能为空，最大 20 MB")
-    try:
-        _, rows = read_excel(data, sheet_name.strip(), "", parse_history)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(422, "无法读取历史 Excel，请检查文件格式") from exc
+    title, rows = read_upload(file, sheet_name, parser=parse_history)
     with Session(engine) as db, db.begin():
-        return save_history(db, scan_type, rows, "Excel 导入")
+        return save_history(db, scan_type, rows, "CSV 导入" if title == "CSV" else "Excel 导入")
+
+
+@router.get("/history/export")
+def export_history(scan_type: Literal["内网", "外网"], month: str = "", fmt: Literal["xlsx", "csv"] = "xlsx"):
+    query = select(ScanHistory.fields).where(ScanHistory.scope == scan_type)
+    if month:
+        query = query.where(ScanHistory.month == month)
+    query = query.order_by(ScanHistory.month.desc(), ScanHistory.id.desc()).execution_options(yield_per=200)
+    with Session(engine) as db:
+        return export_table(db.scalars(query), fmt, history=True)
 
 
 @router.get("/history")
@@ -300,7 +351,7 @@ def history_list(scan_type: Literal["内网", "外网"], month: str = "",
         total = db.scalar(select(func.count()).select_from(ScanHistory).where(*filters))
         query = select(ScanHistory.fields).where(*filters).order_by(
             ScanHistory.month.desc(), ScanHistory.id.desc()).offset((page-1)*page_size).limit(page_size)
-        return {"total": total, "items": list(db.scalars(query))}
+        return {"total": total, "headers": HISTORY, "items": list(db.scalars(query))}
 
 
 class ScanOptions(BaseModel):

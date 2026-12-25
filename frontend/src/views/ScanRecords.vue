@@ -2,13 +2,15 @@
   <n-card title="漏扫记录">
     <template #header-extra>
       <n-space>
+        <n-button @click="historyOpen=true">历史漏扫记录</n-button>
         <n-button type="error" :disabled="busy || !selected.length" :loading="deleting" @click="removeSelected">批量删除（{{ selected.length }}）</n-button>
         <n-button type="primary" :disabled="busy || deleting" @click="openImport">导入</n-button>
-        <n-button :loading="exporting" :disabled="busy || deleting" @click="download">导出</n-button>
+        <n-button :loading="exporting" :disabled="busy || deleting" @click="download('xlsx')">导出 Excel</n-button>
+        <n-button :disabled="busy || deleting || exporting" @click="download('csv')">导出 CSV</n-button>
       </n-space>
     </template>
     <div class="pager">
-      <span>共 {{ total }} 条，第 {{ page }} / {{ Math.max(1, Math.ceil(total / pageSize)) }} 页</span>
+      <span>共 {{ total }} 条，第 {{ page }} / {{ Math.max(1, Math.ceil(total / pageSize)) }} 页 · 点击日期查看编号、内外网及原始详情</span>
       <n-pagination :page="page" :page-size="pageSize" :item-count="total" :disabled="busy || deleting"
         :page-sizes="[20, 50, 100, 200, 500]" show-size-picker show-quick-jumper
         @update:page="load" @update:page-size="size => load(1, size)" />
@@ -17,10 +19,18 @@
       :checked-row-keys="selected" @update:checked-row-keys="updateSelection"
       :scroll-x="columns.reduce((sum,col)=>sum+col.width,0)" :single-line="false" />
   </n-card>
+  <n-modal v-model:show="historyOpen" preset="card" title="历史漏扫记录" style="width:min(1500px,96vw)">
+    <ScanHistory />
+  </n-modal>
+  <n-modal v-model:show="detailOpen" preset="card" title="原始漏扫详情" style="width:min(860px,94vw)">
+    <div style="max-height:68vh;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap">
+      <p v-for="(value,key) in details" :key="key"><b>{{ key }}</b>　{{ value || '—' }}</p>
+    </div>
+  </n-modal>
   <n-modal v-model:show="visible" preset="card" title="导入漏扫记录" style="width:min(460px,94vw)"
     :mask-closable="!saving" :closable="!saving" :close-on-esc="!saving">
     <n-space vertical :size="14">
-      <input type="file" accept=".xls,.xlsx,.xlsm" :disabled="saving" @change="selectFile"/>
+      <input type="file" accept=".xls,.xlsx,.xlsm,.csv" :disabled="saving" @change="selectFile"/>
       <div class="batch">
         <div>漏扫月份（必填）
           <n-date-picker v-model:formatted-value="month" type="month" format="yyyy年MM月"
@@ -37,10 +47,10 @@
         <n-input v-model:value="severity" :disabled="saving" placeholder="例如 High，留空导入全部等级" clearable/>
       </label>
       <n-text depth="3">输入一个等级，与 Severity 列完整匹配，忽略大小写和首尾空格。</n-text>
-      <label>工作表名（选填）
+      <label v-if="!isCsv">工作表名（选填）
         <n-input v-model:value="sheet" :disabled="saving" placeholder="留空读取第一张工作表" clearable/>
       </label>
-      <n-text depth="3">支持 .xls、.xlsx、.xlsm，最大 20 MB。工作表名填写后须与 Excel 底部标签完全一致，找不到将取消导入。整批记录使用所选月份和类型，追加到现有记录。</n-text>
+      <n-text depth="3">支持 Excel 和 CSV，最大 20 MB。可使用 Nessus 或历史表头。Scan Date 为空时使用所选月份，有日期时须与所选月份一致。</n-text>
       <n-alert v-if="error" type="error">{{ error }}</n-alert>
       <n-space justify="end">
         <n-button :disabled="saving" @click="visible=false">取消</n-button>
@@ -51,11 +61,17 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import ScanHistory from './ScanHistory.vue'
+import { scanColumns, saveScanFile } from './scanColumns'
 import { NAlert, NButton, NCard, NDataTable, NDatePicker, NRadioButton, NRadioGroup, NInput, NModal, NPagination, NSpace, NText, useMessage } from 'naive-ui'
 import { scanRecords, importScanRecords, exportScanRecords, deleteScanRecords } from '../api'
 
 const message = useMessage()
+const historyOpen = ref(useRoute().query.history === '1')
+const detailOpen = ref(false), details = ref({})
+const isCsv = computed(()=>file.value?.name.toLowerCase().endsWith('.csv'))
 const selected = ref([]), deleting = ref(false), severity = ref('')
 
 function updateSelection(keys) {
@@ -92,11 +108,10 @@ async function load(target, size = pageSize.value) {
   busy.value = true
   try {
     const data = await scanRecords(target, size)
-    columns.value = data.headers.map(title => ({
-      key: title, title, fixed: ['漏扫月份', '漏扫类型', '#'].includes(title) ? 'left' : undefined,
-      width: title === '#' ? 64 : title === '漏扫月份' ? 110 : title === '漏扫类型' ? 96 : ['Finding Name','Description','Recommendation','Plugin Output','Affected Hosts'].includes(title) ? 320 : 190,
-      ellipsis: { tooltip: { style: 'max-width:min(660px,80vw);max-height:55vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere' } }
-    }))
+    columns.value = scanColumns(data.headers, row => {
+      details.value = row.details
+      detailOpen.value = true
+    })
     columns.value.unshift({ type: 'selection', fixed: 'left', width: 44 })
     rows.value = data.items
     total.value = data.total
@@ -140,14 +155,10 @@ async function upload() {
     saving.value = false
   }
 }
-async function download() {
+async function download(fmt) {
   exporting.value = true
   try {
-    const link = document.createElement('a')
-    link.href = URL.createObjectURL(await exportScanRecords())
-    link.download = '漏扫记录.xlsx'
-    link.click()
-    setTimeout(() => URL.revokeObjectURL(link.href), 10000)
+    saveScanFile(await exportScanRecords(fmt), '漏扫记录.' + fmt)
   } catch {
     message.error('导出失败，请稍后重试')
   } finally {

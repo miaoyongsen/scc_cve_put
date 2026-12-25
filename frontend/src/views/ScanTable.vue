@@ -9,14 +9,16 @@
     :scroll-x="columns.reduce((n,col)=>n+col.width,0)" virtual-scroll :max-height="540" />
 </template>
 <script setup>
+import { scanColumns } from './scanColumns'
 import { computed } from 'vue'
 import { NDataTable, NPagination, NSpace } from 'naive-ui'
-const props = defineProps({rows:Array,total:Number,page:Number,size:Number,busy:Boolean,history:Boolean})
-const emit = defineEmits(['change'])
+const props = defineProps({rows:Array,total:Number,page:Number,size:Number,busy:Boolean,history:Boolean,headers:Array})
+const emit = defineEmits(['change','details'])
 const columns = computed(() => {
-  const keys = props.history ? ['Scan Date','来源'] : ['编号','原因','产品','修复版本']
+  if (props.history) return scanColumns(props.headers, row=>emit('details',row))
+  const keys = ['编号','原因','产品','修复版本']
   keys.push('Affected Hosts','Port','Severity','CVE','Finding Name','Owner','Region','来源编号','Raw Scan Result','Advice')
-  if (!props.history) keys.push('Team')
+  keys.push('Team')
   return keys.map(key => ({
     title:key, key, width:['Port','编号','Severity'].includes(key) ? 95 :
       ['原因','Finding Name','Raw Scan Result','Advice','Affected Hosts'].includes(key) ? 290 : 165,

@@ -11,6 +11,12 @@ VERSION = re.compile(r"^\s*(Installed|Fixed) version\s*:\s*(\d{1,8}(?:\.\d{1,8})
 RANK = {"critical": 5, "high": 4, "medium": 3, "low": 2, "info": 1}
 
 
+def report_fields(raw):
+    fields = {key: raw.get(key) or raw.get(ALIASES.get(key, key), "") for key in HISTORY}
+    fields["Scan Date"] = fields["Scan Date"] or raw.get("漏扫月份", "")
+    return fields
+
+
 def target(row):
     host = row["Affected Hosts"].strip().lower()
     port = row["Port"].strip().lower()
@@ -64,8 +70,8 @@ def analyze(records, history, merge):
     groups = defaultdict(list)
     excluded, merged, kept = [], [], []
     for rid, raw in records:
-        row = {k: raw.get(ALIASES.get(k, k), "").strip() for k in HISTORY}
-        row.update({"Scan Date": raw["漏扫月份"], "编号": str(rid), "原因": "",
+        row = {k: v.strip() for k, v in report_fields(raw).items()}
+        row.update({"编号": str(rid), "原因": "",
                     "Team": raw.get("Team", ""), "产品": "", "修复版本": "", "来源编号": str(rid)})
         key, codes = target(row), identifiers(row)
         hits = [c for c in codes if (key, c) in known]

@@ -44,7 +44,7 @@ const router = createRouter({history:createWebHistory(),routes:[
 {path:'/vulnerability-sla',component:VulnerabilitySLA},
 {path:'/audit-assets',component:AuditAssets},
 {path:'/scan-records',component:()=>import('./views/ScanRecords.vue')},
-{path:'/scan-history',component:()=>import('./views/ScanHistory.vue')},
+{path:'/scan-history',redirect:'/scan-records?history=1'},
 {path:'/scan-dedup',component:()=>import('./views/ScanDedup.vue')},
 {path:'/waf-block',component:WafBlock},
 {path:'/waf-push-settings',component:WafPushSettings},
