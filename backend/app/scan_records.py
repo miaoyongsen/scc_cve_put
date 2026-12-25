@@ -172,7 +172,11 @@ def import_records(
         record["fields"].update({"漏扫月份": scan_month, "漏扫类型": scan_type})
     with Session(engine) as db, db.begin():
         db.execute(insert(ScanRecord), records)
-    return {"sheet": title, "count": len(records), "skipped": skipped}
+        # Include earlier batches in the same scope, without adding anything to history.
+        options = ScanOptions(month=scan_month, scan_type=scan_type)
+        result = preview(db, options)
+    return {"sheet": title, "count": len(records), "skipped": skipped,
+            "options": options.model_dump(exclude={"revision"}), "dedup": result}
 
 
 class ScanSelection(BaseModel):

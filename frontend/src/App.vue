@@ -47,7 +47,6 @@ const groups = [
     { label: '漏洞列表', path: '/managed-vulnerabilities' },
     { label: '资产列表', path: '/audit-assets' },
     { label: '漏扫记录', path: '/scan-records' },
-    { label: '漏扫去重', path: '/scan-dedup' },
     { label: 'SLA管理', path: '/vulnerability-sla' }
   ] },
   { key: 'mde', label: 'MDE查询', children: [

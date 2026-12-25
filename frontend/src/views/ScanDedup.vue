@@ -1,5 +1,5 @@
 <template>
-  <n-card title="漏扫去重">
+
     <n-space vertical :size="18">
       <n-space align="center">
         <n-date-picker v-model:formatted-value="filters.month" value-format="yyyy-MM" type="month" placeholder="选择漏扫月份" :disabled="busy" />
@@ -7,19 +7,15 @@
           <n-radio-button value="内网">内网</n-radio-button><n-radio-button value="外网">外网</n-radio-button>
         </n-radio-group>
         <n-input v-model:value="filters.severity" clearable placeholder="全部等级" :disabled="busy" style="width:160px"/>
-        <n-button type="primary" :loading="busy" :disabled="!filters.month" @click="preview">预览去重结果</n-button>
-      </n-space>
-      <n-space>
-        <n-checkbox v-model:checked="filters.history" :disabled="busy">与历史记录去重</n-checkbox>
-        <n-checkbox v-model:checked="filters.merge" :disabled="busy">同产品保留最高修复版本</n-checkbox>
+        <n-button type="primary" :loading="busy" :disabled="!filters.month" @click="preview">查询结果</n-button>
       </n-space>
       <n-alert type="info" :show-icon="false">
-        只匹配所选月份之前的同类历史库。域名和 IP 分开匹配，端口必须一致。历史按 CVE 匹配，无编号时按漏洞名称匹配。
+        导入后自动汇总当月同一内外网类型的全部批次和等级，仅与此前月份的同类历史库匹配。域名和 IP 分开匹配，端口必须一致。历史按 CVE 匹配，无编号时按漏洞名称匹配。
         同产品仅在安装版本相同且修复版本分支一致时合并，无法判断的单独保留。原始漏扫记录不变。
       </n-alert>
       <template v-if="result">
         <n-space justify="space-between" align="center">
-          <n-text strong>原始 {{ count }} 条，最终保留 {{ groups['保留'].length }} 条</n-text>
+          <n-text strong>筛选范围内共 {{ count }} 条，最终保留 {{ groups['保留'].length }} 条</n-text>
           <n-space>
             <n-button :disabled="busy||!count" @click="download">导出整改清单及去重明细</n-button>
             <n-button type="primary" :disabled="busy||!groups['保留'].length||saved" @click="confirm">
@@ -34,22 +30,23 @@
           :total="groups[tab].length" :busy="busy" @change="(p,s)=>{page=p;size=s}" />
       </template>
     </n-space>
-  </n-card>
+
 </template>
 <script setup>
 import { ref,reactive,computed,watch } from 'vue'
-import { NCard,NSpace,NText,NRadioGroup,NRadioButton,NDatePicker,NButton,NInput,NAlert,NCheckbox,useMessage } from 'naive-ui'
+import { NSpace,NText,NRadioGroup,NRadioButton,NDatePicker,NButton,NInput,NAlert,useMessage } from 'naive-ui'
 import { previewScans,downloadScans,confirmScans } from '../api'
 import ScanTable from './ScanTable.vue'
-const filters=reactive({month:null,scan_type:'外网',severity:'High',history:true,merge:true})
-const message=useMessage(),busy=ref(false),saved=ref(false),result=ref(null)
+const props=defineProps({options:Object,initial:Object})
+const filters=reactive({month:null,scan_type:'外网',severity:'',history:true,merge:true,...props.options})
+const message=useMessage(),busy=ref(false),saved=ref(false),result=ref(props.initial)
 const tab=ref('保留'),page=ref(1),size=ref(500)
 const groups=computed(()=>result.value?.groups||{})
 const count=computed(()=>Object.values(groups.value).reduce((n,rows)=>n+rows.length,0))
 watch(filters,()=>{result.value=null})
 async function run(action) {
   busy.value=true
-  try { await action({...filters,revision:result.value?.revision||''}) }
+  try { await action({...filters,severity:filters.severity||'',revision:result.value?.revision||''}) }
   catch(e) {
     let body=e.response?.data
     if(body instanceof Blob) {
@@ -86,4 +83,5 @@ function download() {
     setTimeout(()=>URL.revokeObjectURL(a.href),30000)
   })
 }
+if (!result.value && filters.month) preview()
 </script>

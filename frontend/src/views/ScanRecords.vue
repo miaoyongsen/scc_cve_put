@@ -2,11 +2,12 @@
   <n-card title="漏扫记录">
     <template #header-extra>
       <n-space>
+        <n-button :disabled="busy || deleting" @click="openResults">去重结果</n-button>
         <n-button @click="historyOpen=true">历史漏扫记录</n-button>
         <n-button type="error" :disabled="busy || !selected.length" :loading="deleting" @click="removeSelected">批量删除（{{ selected.length }}）</n-button>
         <n-button type="primary" :disabled="busy || deleting" @click="openImport">导入</n-button>
-        <n-button :loading="exporting" :disabled="busy || deleting" @click="download('xlsx')">导出 Excel</n-button>
-        <n-button :disabled="busy || deleting || exporting" @click="download('csv')">导出 CSV</n-button>
+        <n-button :loading="exporting" :disabled="busy || deleting" @click="download('xlsx')">导出原始 Excel</n-button>
+        <n-button :disabled="busy || deleting || exporting" @click="download('csv')">导出原始 CSV</n-button>
       </n-space>
     </template>
     <div class="pager">
@@ -19,6 +20,9 @@
       :checked-row-keys="selected" @update:checked-row-keys="updateSelection"
       :scroll-x="columns.reduce((sum,col)=>sum+col.width,0)" :single-line="false" />
   </n-card>
+  <n-modal v-model:show="resultsOpen" @after-leave="initialResult=null" preset="card" title="去重结果" style="width:min(1500px,96vw)">
+    <ScanDedup :options="scope" :initial="initialResult" />
+  </n-modal>
   <n-modal v-model:show="historyOpen" preset="card" title="历史漏扫记录" style="width:min(1500px,96vw)">
     <ScanHistory />
   </n-modal>
@@ -50,7 +54,7 @@
       <label v-if="!isCsv">工作表名（选填）
         <n-input v-model:value="sheet" :disabled="saving" placeholder="留空读取第一张工作表" clearable/>
       </label>
-      <n-text depth="3">支持 Excel 和 CSV，最大 20 MB。可使用 Nessus 或历史表头。Scan Date 为空时使用所选月份，有日期时须与所选月份一致。</n-text>
+      <n-text depth="3">导入后自动对当月同一内外网类型的全部记录去重，保留原始数据。支持 Excel 和 CSV，最大 20 MB。可使用 Nessus 或历史表头。Scan Date 为空时使用所选月份，有日期时须与所选月份一致。</n-text>
       <n-alert v-if="error" type="error">{{ error }}</n-alert>
       <n-space justify="end">
         <n-button :disabled="saving" @click="visible=false">取消</n-button>
@@ -63,6 +67,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import ScanDedup from './ScanDedup.vue'
 import ScanHistory from './ScanHistory.vue'
 import { scanColumns, saveScanFile } from './scanColumns'
 import { NAlert, NButton, NCard, NDataTable, NDatePicker, NRadioButton, NRadioGroup, NInput, NModal, NPagination, NSpace, NText, useMessage } from 'naive-ui'
@@ -70,6 +75,13 @@ import { scanRecords, importScanRecords, exportScanRecords, deleteScanRecords } 
 
 const message = useMessage()
 const historyOpen = ref(useRoute().query.history === '1')
+const resultsOpen = ref(false), initialResult = ref(null), scope = ref(null)
+function openResults() {
+  initialResult.value = null
+  const latest = rows.value[0]?.details
+  if (!scope.value && latest) scope.value = {month:latest['漏扫月份'], scan_type:latest['漏扫类型']}
+  resultsOpen.value = true
+}
 const detailOpen = ref(false), details = ref({})
 const isCsv = computed(()=>file.value?.name.toLowerCase().endsWith('.csv'))
 const selected = ref([]), deleting = ref(false), severity = ref('')
@@ -146,6 +158,9 @@ async function upload() {
     const result = await importScanRecords(form)
     visible.value = false
     selected.value = []
+    scope.value = result.options
+    initialResult.value = result.dedup
+    resultsOpen.value = true
     message.success('已从「' + result.sheet + '」导入 ' + result.count + ' 条，按等级跳过 ' + result.skipped + ' 条')
     await load(1)
   } catch (e) {
@@ -165,7 +180,11 @@ async function download(fmt) {
     exporting.value = false
   }
 }
-onMounted(() => load(1))
+const showResultsOnLoad = useRoute().query.dedup === '1'
+onMounted(async () => {
+  await load(1)
+  if (showResultsOnLoad) openResults()
+})
 </script>
 
 <style scoped>
