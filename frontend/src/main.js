@@ -44,6 +44,8 @@ const router = createRouter({history:createWebHistory(),routes:[
 {path:'/vulnerability-sla',component:VulnerabilitySLA},
 {path:'/audit-assets',component:AuditAssets},
 {path:'/scan-records',component:()=>import('./views/ScanRecords.vue')},
+{path:'/scan-history',component:()=>import('./views/ScanHistory.vue')},
+{path:'/scan-dedup',component:()=>import('./views/ScanDedup.vue')},
 {path:'/waf-block',component:WafBlock},
 {path:'/waf-push-settings',component:WafPushSettings},
 {path:'/email-settings',component:EmailSettings},
@@ -55,4 +57,3 @@ const router = createRouter({history:createWebHistory(),routes:[
 ]})
 router.beforeEach(to=>{if(to.path!='/login'&&!localStorage.getItem('token'))return '/login'})
 createApp(App).use(createPinia()).use(router).mount('#app')
-

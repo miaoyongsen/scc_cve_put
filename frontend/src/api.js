@@ -11,3 +11,8 @@ export const scanRecords=(page,page_size)=>http.get('/scan-records',{params:{pag
 export const importScanRecords=data=>http.post('/scan-records/import',data,{timeout:180000})
 export const exportScanRecords=()=>http.get('/scan-records/export',{responseType:'blob',timeout:180000})
 export const deleteScanRecords=ids=>http.post('/scan-records/bulk-delete',{ids})
+export const scanHistory=params=>http.get('/scan-records/history',{params})
+export const importHistory=data=>http.post('/scan-records/history/import',data,{timeout:180000})
+export const previewScans=data=>http.post('/scan-records/dedup',data,{timeout:180000})
+export const confirmScans=data=>http.post('/scan-records/dedup/confirm',data,{timeout:180000})
+export const downloadScans=data=>http.post('/scan-records/dedup/export',data,{timeout:180000,responseType:'blob'})

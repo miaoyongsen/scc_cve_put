@@ -1,5 +1,7 @@
 """Excel scan findings, independent of the managed vulnerability register."""
 from datetime import datetime
+import hashlib
+import json
 from io import BytesIO
 from pathlib import Path
 from typing import Annotated, Literal
@@ -14,8 +16,11 @@ from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, Field
 from sqlalchemy import JSON, Integer, delete, func, insert, select
+from sqlalchemy import String, text
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
+from .scan_dedup import HISTORY, analyze, identifiers, target
 from .core import Base, auth, engine
 from .tabular_import import MAX_BYTES, normalize_header
 
@@ -23,7 +28,7 @@ router = APIRouter(prefix="/api/v1/scan-records", dependencies=[Depends(auth)])
 HEADERS = ("#", "Category", "Severity", "Status", "CVE", "Finding Name",
            "Historical Appearance", "First Discovery", "Days Outstanding",
            "Description", "Recommendation", "Affected Hosts", "Affected Ports",
-           "Plugin Output", "Source", "Owner")
+           "Plugin Output", "Source", "Owner", "Team")
 DISPLAY_HEADERS = ("漏扫月份", "漏扫类型") + HEADERS
 LABELS = {normalize_header(h): h for h in HEADERS[1:]}
 LABELS.update({"recommendations": "Recommendation",
@@ -50,7 +55,8 @@ def sheet_index(names, name):
     return names.index(name)
 
 
-def read_excel(data, name, severity):
+def read_excel(data, name, severity, parser=None):
+    parser = parser or parse_rows
     stream = BytesIO(data)
     if data.startswith(b"PK"):
         with ZipFile(stream) as archive:
@@ -60,7 +66,7 @@ def read_excel(data, name, severity):
         try:
             sheets = book.worksheets
             sheet = sheets[sheet_index([s.title for s in sheets], name)]
-            return sheet.title, parse_rows(sheet.values, severity)
+            return sheet.title, parser(sheet.values, severity)
         finally:
             book.close()
     with xlrd.open_workbook(file_contents=data, on_demand=True) as book:
@@ -68,7 +74,7 @@ def read_excel(data, name, severity):
         rows = ([xlrd.xldate_as_datetime(c.value, book.datemode)
                  if c.ctype == xlrd.XL_CELL_DATE else c.value for c in sheet.row(i)]
                 for i in range(sheet.nrows))
-        return sheet.name, parse_rows(rows, severity)
+        return sheet.name, parser(rows, severity)
 
 
 def cell_text(value):
@@ -196,3 +202,177 @@ def export_records():
     book.save(output)
     return Response(output.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": 'attachment; filename="scan-records.xlsx"'})
+
+
+class ScanHistory(Base):
+    __tablename__ = "scan_history"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    scope: Mapped[str] = mapped_column(String, index=True)
+    month: Mapped[str] = mapped_column(String, index=True)
+    fingerprint: Mapped[str] = mapped_column(String, unique=True)
+    fields: Mapped[dict] = mapped_column(JSON)
+
+
+ScanHistory.__table__.create(engine, checkfirst=True)
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def parse_history(rows, _):
+    labels = {normalize_header(h): h for h in HISTORY}
+    columns, result = {}, []
+    for n, row in enumerate(rows, 1):
+        if not columns:
+            if n > 30:
+                break
+            found = [labels.get(normalize_header(v)) for v in row]
+            if not {"Scan Date", "Affected Hosts", "Port", "Finding Name"}.issubset(found):
+                continue
+            for i, field in enumerate(found):
+                if field:
+                    if field in columns:
+                        raise HTTPException(422, f"历史表重复列 {field}")
+                    columns[field] = i
+            if "CVE" not in columns:
+                raise HTTPException(422, "历史表缺少 CVE 列")
+            continue
+        data = {h: cell_text(row[columns[h]]).strip() if h in columns and columns[h] < len(row)
+                else "" for h in HISTORY}
+        if not any(data.values()):
+            continue
+        date = data["Scan Date"].split(" ")[0].replace("/", "-").replace(".", "-")
+        date = date.replace("年", "-").replace("月", "-").rstrip("日-")
+        try:
+            fmt = "%Y-%m" if date.count("-") == 1 else "%Y-%m-%d"
+            data["Scan Date"] = datetime.strptime(date, fmt).strftime(fmt)
+        except ValueError:
+            raise HTTPException(422, f"第 {n} 行 Scan Date 请使用 YYYY-MM 或 YYYY-MM-DD")
+        if not target(data) or not identifiers(data):
+            raise HTTPException(422, f"第 {n} 行需填写单个域名或 IP、端口及 CVE 或漏洞名称")
+        result.append(data)
+    if not result:
+        raise HTTPException(422, "未识别到历史数据，请检查工作表及 Scan Date、Affected Hosts、Port、CVE、Finding Name 表头")
+    return result
+
+
+def save_history(db, scope, rows, origin):
+    values = []
+    for row in rows:
+        fields = {h: row[h] for h in HISTORY}
+        if row.get("_names"):
+            fields["_names"] = row["_names"]
+        month = fields["Scan Date"][:7]
+        key = [scope, month, target(fields), identifiers(fields)]
+        values.append(dict(scope=scope, month=month, fingerprint=digest(key),
+                           fields={**fields, "来源": origin, "来源编号": row.get("来源编号", "")}))
+    if not values:
+        return {"count": 0, "skipped": 0}
+    stmt = sqlite_insert(ScanHistory.__table__).on_conflict_do_nothing(index_elements=["fingerprint"])
+    count = db.connection().execute(stmt, values).rowcount
+    return {"count": count, "skipped": len(values) - count}
+
+
+@router.post("/history/import")
+def import_history(file: UploadFile = File(...), sheet_name: str = Form(""),
+                   scan_type: Literal["内网", "外网"] = Form(...)):
+    data = file.file.read(MAX_BYTES + 1)
+    if not data or len(data) > MAX_BYTES:
+        raise HTTPException(413, "文件不能为空，最大 20 MB")
+    try:
+        _, rows = read_excel(data, sheet_name.strip(), "", parse_history)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(422, "无法读取历史 Excel，请检查文件格式") from exc
+    with Session(engine) as db, db.begin():
+        return save_history(db, scan_type, rows, "Excel 导入")
+
+
+@router.get("/history")
+def history_list(scan_type: Literal["内网", "外网"], month: str = "",
+                 page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=500)):
+    filters = [ScanHistory.scope == scan_type]
+    if month:
+        filters.append(ScanHistory.month == month)
+    with Session(engine) as db:
+        total = db.scalar(select(func.count()).select_from(ScanHistory).where(*filters))
+        query = select(ScanHistory.fields).where(*filters).order_by(
+            ScanHistory.month.desc(), ScanHistory.id.desc()).offset((page-1)*page_size).limit(page_size)
+        return {"total": total, "items": list(db.scalars(query))}
+
+
+class ScanOptions(BaseModel):
+    month: str = Field(pattern=r"^[1-9]\d{3}-(0[1-9]|1[0-2])$")
+    scan_type: Literal["内网", "外网"]
+    severity: str = ""
+    history: bool = True
+    merge: bool = True
+    revision: str = ""
+
+
+def preview(db, opts):
+    fields = ScanRecord.fields
+    query = select(ScanRecord).where(fields["漏扫月份"].as_string() == opts.month,
+                                     fields["漏扫类型"].as_string() == opts.scan_type).order_by(ScanRecord.id)
+    level = opts.severity.strip().casefold()
+    records = ((r.id, r.fields) for r in db.scalars(query.execution_options(yield_per=200))
+               if not level or r.fields.get("Severity", "").strip().casefold() == level)
+    previous = []
+    if opts.history:
+        previous = ((r["Scan Date"], r) for r in db.scalars(select(ScanHistory.fields).where(
+            ScanHistory.scope == opts.scan_type, ScanHistory.month < opts.month).execution_options(yield_per=200)))
+    result = analyze(records, previous, opts.merge)
+    return {"groups": result, "revision": digest([opts.model_dump(exclude={"revision"}), result])}
+
+
+@router.post("/dedup")
+def scan_preview(opts: ScanOptions):
+    with Session(engine) as db:
+        return preview(db, opts)
+
+
+def checked_result(db, opts):
+    result = preview(db, opts)
+    if result["revision"] != opts.revision:
+        raise HTTPException(409, "记录或筛选条件已变化，请重新预览")
+    return result["groups"]
+
+
+@router.post("/dedup/confirm")
+def confirm_scan(opts: ScanOptions):
+    with Session(engine) as db, db.begin():
+        db.execute(text("BEGIN IMMEDIATE"))
+        rows = checked_result(db, opts)["保留"]
+        if any(not target(r) or not identifiers(r) for r in rows):
+            raise HTTPException(422, "存在无法匹配的主机、端口或漏洞，请核对后再加入历史库")
+        return save_history(db, opts.scan_type, rows, "确认下发")
+
+
+@router.post("/dedup/export")
+def export_dedup(opts: ScanOptions):
+    with Session(engine) as db:
+        groups = checked_result(db, opts)
+    book = Workbook(write_only=True)
+    headers = HISTORY + ("漏扫类型", "Team", "产品", "修复版本", "来源编号", "原因")
+    for name, rows in groups.items():
+        sheet = book.create_sheet("整改清单" if name == "保留" else name)
+        sheet.freeze_panes = "A2"
+        for i, h in enumerate(headers, 1):
+            sheet.column_dimensions[get_column_letter(i)].width = 45 if h in ("Finding Name", "Raw Scan Result", "Advice", "原因") else 23
+        sheet.append(headers)
+        for item in rows:
+            cells = []
+            for h in headers:
+                value = opts.scan_type if h == "漏扫类型" else item[h]
+                if len(value) > 32767:
+                    raise HTTPException(422, f"{h} 超过 Excel 单元格限制，请缩小筛选范围")
+                cell = WriteOnlyCell(sheet, value=value)
+                cell.data_type = "s"
+                cells.append(cell)
+            sheet.append(cells)
+    output = BytesIO()
+    book.save(output)
+    return Response(output.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="remediation.xlsx"'})

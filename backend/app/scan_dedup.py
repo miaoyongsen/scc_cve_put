@@ -1,0 +1,110 @@
+"""Pure matching rules for monthly scan reports. Never resolve host names."""
+import ipaddress
+import re
+from collections import defaultdict
+
+HISTORY = ("Scan Date", "Severity", "CVE", "Finding Name", "Raw Scan Result",
+           "Advice", "Affected Hosts", "Port", "Region", "Owner")
+ALIASES = {"Raw Scan Result": "Plugin Output", "Advice": "Recommendation", "Port": "Affected Ports"}
+CVE = re.compile(r"\bCVE-\d{4}-\d{4,}\b", re.I)
+VERSION = re.compile(r"^\s*(Installed|Fixed) version\s*:\s*(\d{1,8}(?:\.\d{1,8}){1,5})\s*$", re.I | re.M)
+RANK = {"critical": 5, "high": 4, "medium": 3, "low": 2, "info": 1}
+
+
+def target(row):
+    host = row["Affected Hosts"].strip().lower()
+    port = row["Port"].strip().lower()
+    if not host or host in ("-", "/", "n/a", "unknown") or not re.fullmatch(r"\d{1,5}(?:/(?:tcp|udp))?", port):
+        return None
+    try:
+        ip = ipaddress.ip_address(host)
+        return ("ip", str(ip), port)
+    except ValueError:
+        if re.fullmatch(r"[\w.-]+", host) and not re.fullmatch(r"[\d.]+", host):
+            return ("domain", host.rstrip("."), port)
+    return None
+
+
+def identifiers(row):
+    codes = sorted(set(CVE.findall(row["CVE"].upper())))
+    if codes or row.get("_names"):
+        return codes + row.get("_names", [])
+    name = " ".join(row["Finding Name"].casefold().split())
+    return ["name:" + name] if name else []
+
+
+def product_version(row):
+    # Require an unambiguous plugin result, including a single installed version.
+    output = row["Raw Scan Result"]
+    values = VERSION.findall(output)
+    if len(values) != 2 or len(re.findall(r"(?im)^\s*(?:Installed|Fixed) version\s*:", output)) != 2:
+        return None
+    versions = {k.lower(): tuple(map(int, v.split("."))) for k, v in values}
+    if len(versions) != 2:
+        return None
+    current, fixed = versions["installed"], versions["fixed"]
+    name = " ".join(row["Finding Name"].split())
+    match = re.match(r"^(.+?)\s+(?:[<>]=?\s*)?v?\d+\.\d+", name, re.I)
+    if not match or current > fixed or current[0] != fixed[0]:
+        return None
+    product = match[1].strip()
+    # Additional modules or multiple products need separate review.
+    if any(c in product for c in "/,;<>") or not re.search(r"[a-zA-Z]", product):
+        return None
+    return product, current, fixed
+
+
+def analyze(records, history, merge):
+    known = {}
+    for date, row in history:
+        key = target(row)
+        if key:
+            for code in identifiers(row):
+                known[key, code] = max(date, known.get((key, code), ""))
+    groups = defaultdict(list)
+    excluded, merged, kept = [], [], []
+    for rid, raw in records:
+        row = {k: raw.get(ALIASES.get(k, k), "").strip() for k in HISTORY}
+        row.update({"Scan Date": raw["漏扫月份"], "编号": str(rid), "原因": "",
+                    "Team": raw.get("Team", ""), "产品": "", "修复版本": "", "来源编号": str(rid)})
+        key, codes = target(row), identifiers(row)
+        hits = [c for c in codes if (key, c) in known]
+        if hits:
+            row["原因"] = "历史命中 " + "、".join(
+                ("同名漏洞" if c.startswith("name:") else c) + " (" + known[key, c] + ")" for c in hits)
+            if len(hits) == len(codes):
+                excluded.append(row)
+                continue
+            row["CVE"] = ", ".join(c for c in codes if c not in hits)
+        parsed = product_version(row)
+        group = (rid,)
+        if parsed:
+            product, installed, fixed = parsed
+            row["产品"] = product
+            row["修复版本"] = ".".join(map(str, fixed))
+            if merge and key and codes:
+                group = (key, product.casefold(), installed, fixed[:2])
+        if not key:
+            row["原因"] += " 主机或端口不明确，单独保留"
+        elif merge and len(group) == 1:
+            row["原因"] += " 无法可靠比较版本，单独保留"
+        groups[group].append((parsed[2] if parsed else (), row))
+    for entries in groups.values():
+        entries.sort(key=lambda x: x[0], reverse=True)
+        best = entries[0][1].copy()
+        if len(entries) > 1:
+            rows = [r for _, r in entries]
+            best["来源编号"] = ", ".join(r["编号"] for r in rows)
+            all_ids = sorted({code for r in rows for code in identifiers(r)})
+            best["CVE"] = ", ".join(code for code in all_ids if not code.startswith("name:"))
+            best["_names"] = [code for code in all_ids if code.startswith("name:")]
+            best["Severity"] = max((r["Severity"] for r in rows), key=lambda s: RANK.get(s.lower(), 0))
+            for field in ("Owner", "Region", "Team"):
+                best[field] = ", ".join(dict.fromkeys(r[field] for r in rows if r.get(field)))
+            best["原因"] += f" 合并 {len(rows)} 条，保留最高修复版本"
+            for row in rows[1:]:
+                row["原因"] += f' 同主机、端口及产品，合入 #{best["编号"]}（{best["修复版本"]}）'
+                merged.append(row)
+        best["原因"] = best["原因"].strip() or "保留"
+        kept.append(best)
+    return {"保留": kept, "历史排除": excluded, "版本合并": merged}
