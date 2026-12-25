@@ -29,3 +29,9 @@ class ScanDateTests(unittest.TestCase):
             with self.subTest(token=token):
                 self.assertEqual(scan_date(token, "2026"), "2026-12")
         self.assertEqual(scan_date("45292"), "2024-01")
+
+    def test_tracker_month_vs_day(self):
+        self.assertEqual(scan_date("Nov-24", "2026"), "2026-11")
+        self.assertEqual(scan_date("Nov-24", month_year=True), "2024-11")
+        self.assertEqual(scan_date("Jan-25", month_year=True), "2025-01")
+        self.assertEqual(scan_date("2026-11-24", month_year=True), "2026-11")

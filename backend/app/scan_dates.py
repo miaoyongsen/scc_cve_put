@@ -9,7 +9,7 @@ MONTHS = {name[:length]: i for i, name in enumerate(
 MONTHS["sept"] = 9
 
 
-def scan_date(value, year=""):
+def scan_date(value, year="", *, month_year=False):
     token = unicodedata.normalize("NFKC", value).strip(" \t\r\n'\ufeff\u200b").lower()
     if not token:
         raise ValueError("日期为空")
@@ -20,6 +20,9 @@ def scan_date(value, year=""):
         token = token[:4] + "-" + token[4:6] + ("-" + token[6:] if len(token) == 8 else "")
     token = re.sub(r"[/.,年月\s–—-]+", "-", token.rstrip("日")).rstrip("-")
     parts = token.split("-")
+    # A tracker may use an Excel mmm-yy display, e.g. Nov-24 for November 2024.
+    if month_year and len(parts) == 2 and parts[0] in MONTHS and re.fullmatch(r"\d{2}", parts[1]):
+        return f"20{parts[1]}-{MONTHS[parts[0]]:02d}"
     if len(parts) in (2, 3) and parts[1] in MONTHS and len(parts[0]) < 3:
         parts[0], parts[1] = parts[1], parts[0]
     if len(parts) == 2 and len(parts[1]) == 4:
