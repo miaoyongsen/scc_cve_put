@@ -166,7 +166,8 @@ def test_mixed_schemas_route_to_separate_robots_and_keep_original_content(monkey
     normal = [body for hook, body in calls if hook == NORMAL]
     abnormal = [body for hook, body in calls if hook == ERROR]
     assert len(normal) == 2 and len(abnormal) == 2
-    assert "AI 自动升级" in normal[0] and "人工升级" in normal[1]
+    assert all(body.startswith("## MSOC告警提醒") for body in normal)
+    assert all("AI 自动升级" not in body and "人工升级" not in body for body in normal)
     assert all(body.endswith(rows[2]["content"][:100]) for body in abnormal)
     with Session(local) as db:
         for row in rows:
