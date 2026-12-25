@@ -18,7 +18,9 @@
   <n-modal v-model:show="visible" preset="card" title="导入历史漏扫记录" style="width:min(560px,94vw)" :mask-closable="!busy" :closable="!busy">
     <n-space vertical :size="16">
       <n-alert type="info">本次导入归入「{{ scope }}」。一个文件可包含多个月份。相同月份、主机、端口和漏洞的重复记录会跳过。</n-alert>
-      <n-text>支持 Excel 和 CSV，最大 20 MB。必填表头为 Scan Date、CVE、Finding Name、Affected Hosts、Port。无 CVE 时按漏洞名称匹配。日期使用 YYYY-MM 或 YYYY-MM-DD。</n-text>
+      <n-text>支持 Excel 和 CSV，最大 20 MB。必填表头为 Scan Date、CVE、Finding Name、Affected Hosts、Port。无 CVE 时按漏洞名称匹配。日期按年月保存。仅含月日（如 12/14）时请指定年份，跨年文件请填写完整日期。</n-text>
+      <n-date-picker v-model:formatted-value="year" type="year" value-format="yyyy" format="yyyy年"
+        placeholder="仅有月日时选择所属年份" clearable :disabled="busy"/>
       <input type="file" accept=".xls,.xlsx,.xlsm,.csv" :disabled="busy" @change="file=$event.target.files[0]" />
       <n-input v-if="!file?.name.toLowerCase().endsWith('.csv')" v-model:value="sheet" placeholder="工作表名（留空读取第一张表）" :disabled="busy"/>
       <n-button type="primary" :disabled="!file" :loading="busy" @click="upload">确认导入{{ scope }}历史库</n-button>
@@ -43,6 +45,7 @@ async function download(fmt) {
   } catch { message.error('导出历史记录失败') }
   finally { busy.value=false }
 }
+const year=ref(null)
 const scope=ref('外网'),month=ref(null),busy=ref(false),visible=ref(false),file=ref(null),sheet=ref('')
 const rows=ref([]),page=ref(1),size=ref(50),total=ref(0)
 async function load(p=1,s=size.value) {
@@ -66,6 +69,7 @@ function reload(type,date) {
   load()
 }
 function open() {
+  year.value=null
   sheet.value=''
   file.value=null
   visible.value=true
@@ -74,6 +78,7 @@ async function upload() {
   const form=new FormData()
   form.append('file',file.value)
   form.append('sheet_name',sheet.value)
+  if(year.value) form.append('scan_year',year.value)
   form.append('scan_type',scope.value)
   busy.value=true
   try {

@@ -21,6 +21,7 @@ from sqlalchemy import String, text
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
+from .scan_dates import scan_date
 from .scan_csv import csv_field, csv_rows
 from .scan_dedup import HISTORY, analyze, identifiers, report_fields, target
 from .core import Base, auth, engine
@@ -143,13 +144,6 @@ def read_upload(file, sheet_name, severity="", parser=parse_rows):
         raise HTTPException(422, "无法读取表格，请检查文件格式、编码或是否加密") from exc
 
 
-def scan_date(value):
-    date = value.strip().split(" ")[0].replace("/", "-").replace(".", "-")
-    date = date.replace("年", "-").replace("月", "-").rstrip("日-")
-    fmt = "%Y-%m" if date.count("-") == 1 else "%Y-%m-%d"
-    return datetime.strptime(date, fmt).strftime(fmt)
-
-
 @router.post("/import")
 def import_records(
     file: UploadFile = File(...),
@@ -163,12 +157,12 @@ def import_records(
         value = record["fields"].get("Scan Date", "").strip()
         if value:
             try:
-                date = scan_date(value)
+                date = scan_date(value, scan_month[:4])
             except ValueError:
-                raise HTTPException(422, f"无法识别 Scan Date「{value[:40]}」，请使用 YYYY-MM 或 YYYY-MM-DD")
-            if date[:7] != scan_month:
+                raise HTTPException(422, f"无法识别 Scan Date「{value[:40]}」，请检查年月或月日")
+            if date != scan_month:
                 raise HTTPException(422, f"Scan Date「{date}」与所选月份不一致，请按月导入")
-            record["fields"]["Scan Date"] = date
+        record["fields"]["Scan Date"] = scan_month
         record["fields"].update({"漏扫月份": scan_month, "漏扫类型": scan_type})
     with Session(engine) as db, db.begin():
         db.execute(insert(ScanRecord), records)
@@ -199,7 +193,7 @@ def list_records(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le
         total = db.scalar(select(func.count()).select_from(ScanRecord))
         query = select(ScanRecord).order_by(ScanRecord.id.desc()).offset((page-1)*page_size).limit(page_size)
         return {"headers": HISTORY, "total": total,
-                "items": [{**report_fields(r.fields), "id": r.id, "details": {"#": r.id, **r.fields}} for r in db.scalars(query)]}
+                "items": [{**report_fields(r.fields), "id": r.id, "details": {"#": r.id, **r.fields, "Scan Date": r.fields["漏扫月份"]}} for r in db.scalars(query)]}
 
 
 def add_sheet(book, title, headers):
@@ -257,7 +251,7 @@ def export_table(rows, fmt, history=False):
 def export_records(fmt: Literal["xlsx", "csv"] = "xlsx"):
     with Session(engine) as db:
         query = select(ScanRecord).order_by(ScanRecord.id.desc()).execution_options(yield_per=200)
-        return export_table(({"#": r.id, **r.fields} for r in db.scalars(query)), fmt)
+        return export_table(({"#": r.id, **r.fields, "Scan Date": r.fields["漏扫月份"]} for r in db.scalars(query)), fmt)
 
 
 class ScanHistory(Base):
@@ -276,7 +270,7 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def parse_history(rows, _):
+def parse_history(rows, _, year=""):
     labels = {normalize_header(h): h for h in HISTORY}
     columns, result = {}, []
     for n, row in enumerate(rows, 1):
@@ -299,9 +293,9 @@ def parse_history(rows, _):
         if not any(data.values()):
             continue
         try:
-            data["Scan Date"] = scan_date(data["Scan Date"])
+            data["Scan Date"] = scan_date(data["Scan Date"], year)
         except ValueError:
-            raise HTTPException(422, f"第 {n} 行 Scan Date 请使用 YYYY-MM 或 YYYY-MM-DD")
+            raise HTTPException(422, f"第 {n} 行 Scan Date 请检查年月或月日")
         if not target(data) or not identifiers(data):
             raise HTTPException(422, f"第 {n} 行需填写单个域名或 IP、端口及 CVE 或漏洞名称")
         result.append(data)
@@ -316,7 +310,7 @@ def save_history(db, scope, rows, origin):
         fields = {h: row[h] for h in HISTORY}
         if row.get("_names"):
             fields["_names"] = row["_names"]
-        month = fields["Scan Date"][:7]
+        month = fields["Scan Date"] = fields["Scan Date"][:7]
         key = [scope, month, target(fields), identifiers(fields)]
         values.append(dict(scope=scope, month=month, fingerprint=digest(key),
                            fields={**fields, "来源": origin, "来源编号": row.get("来源编号", "")}))
@@ -329,8 +323,9 @@ def save_history(db, scope, rows, origin):
 
 @router.post("/history/import")
 def import_history(file: UploadFile = File(...), sheet_name: str = Form(""),
-                   scan_type: Literal["内网", "外网"] = Form(...)):
-    title, rows = read_upload(file, sheet_name, parser=parse_history)
+                   scan_type: Literal["内网", "外网"] = Form(...),
+                   scan_year: str = Form("", pattern=r"^(?:[1-9][0-9]{3})?$")):
+    title, rows = read_upload(file, sheet_name, parser=lambda rows, level: parse_history(rows, level, scan_year))
     with Session(engine) as db, db.begin():
         return save_history(db, scan_type, rows, "CSV 导入" if title == "CSV" else "Excel 导入")
 
@@ -355,7 +350,7 @@ def history_list(scan_type: Literal["内网", "外网"], month: str = "",
         total = db.scalar(select(func.count()).select_from(ScanHistory).where(*filters))
         query = select(ScanHistory.fields).where(*filters).order_by(
             ScanHistory.month.desc(), ScanHistory.id.desc()).offset((page-1)*page_size).limit(page_size)
-        return {"total": total, "headers": HISTORY, "items": list(db.scalars(query))}
+        return {"total": total, "headers": HISTORY, "items": [{**r, "Scan Date": r["Scan Date"][:7]} for r in db.scalars(query)]}
 
 
 class ScanOptions(BaseModel):
@@ -376,7 +371,7 @@ def preview(db, opts):
                if not level or r.fields.get("Severity", "").strip().casefold() == level)
     previous = []
     if opts.history:
-        previous = ((r["Scan Date"], r) for r in db.scalars(select(ScanHistory.fields).where(
+        previous = ((r["Scan Date"][:7], r) for r in db.scalars(select(ScanHistory.fields).where(
             ScanHistory.scope == opts.scan_type, ScanHistory.month < opts.month).execution_options(yield_per=200)))
     result = analyze(records, previous, opts.merge)
     return {"groups": result, "revision": digest([opts.model_dump(exclude={"revision"}), result])}

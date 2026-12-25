@@ -54,7 +54,7 @@
       <label v-if="!isCsv">工作表名（选填）
         <n-input v-model:value="sheet" :disabled="saving" placeholder="留空读取第一张工作表" clearable/>
       </label>
-      <n-text depth="3">导入后自动对当月同一内外网类型的全部记录去重，保留原始数据。支持 Excel 和 CSV，最大 20 MB。可使用 Nessus 或历史表头。Scan Date 为空时使用所选月份，有日期时须与所选月份一致。</n-text>
+      <n-text depth="3">导入后自动对当月同一内外网类型的全部记录去重，保留原始数据。支持 Excel 和 CSV，最大 20 MB。可使用 Nessus 或历史表头。Scan Date 只保存年月。只有月日时使用所选年份，月份须与所选月份一致。日期为空时使用所选年月。</n-text>
       <n-alert v-if="error" type="error">{{ error }}</n-alert>
       <n-space justify="end">
         <n-button :disabled="saving" @click="visible=false">取消</n-button>

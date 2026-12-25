@@ -13,7 +13,7 @@ RANK = {"critical": 5, "high": 4, "medium": 3, "low": 2, "info": 1}
 
 def report_fields(raw):
     fields = {key: raw.get(key) or raw.get(ALIASES.get(key, key), "") for key in HISTORY}
-    fields["Scan Date"] = fields["Scan Date"] or raw.get("漏扫月份", "")
+    fields["Scan Date"] = raw.get("漏扫月份") or fields["Scan Date"][:7]
     return fields
 
 
