@@ -19,17 +19,21 @@
     <n-space vertical :size="16">
       <n-alert type="info">本次导入归入「{{ scope }}」。一个文件可包含多个月份。相同月份、主机、端口和漏洞的重复记录会跳过。</n-alert>
       <n-text>支持 Excel 和 CSV，最大 20 MB。必填表头为 Scan Date、CVE、Finding Name、Affected Hosts、Port。无 CVE 时按漏洞名称匹配。日期按年月保存。仅含月日（如 12/14）时请指定年份，跨年文件请填写完整日期。</n-text>
-      <n-date-picker v-model:formatted-value="year" type="year" value-format="yyyy" format="yyyy年"
+      <n-checkbox v-model:checked="singleMonth" :disabled="busy">整份文件统一指定月份（忽略 Scan Date 的值）</n-checkbox>
+      <n-date-picker v-if="singleMonth" type="month" v-model:formatted-value="fixedMonth" value-format="yyyy-MM"
+        placeholder="请选择整份文件的漏扫月份" :disabled="busy"/>
+      <n-date-picker v-else v-model:formatted-value="year" type="year" value-format="yyyy" format="yyyy年"
         placeholder="仅有月日时选择所属年份" clearable :disabled="busy"/>
       <input type="file" accept=".xls,.xlsx,.xlsm,.csv" :disabled="busy" @change="file=$event.target.files[0]" />
       <n-input v-if="!file?.name.toLowerCase().endsWith('.csv')" v-model:value="sheet" placeholder="工作表名（留空读取第一张表）" :disabled="busy"/>
-      <n-button type="primary" :disabled="!file" :loading="busy" @click="upload">确认导入{{ scope }}历史库</n-button>
+      <n-alert v-if="importError" type="error">{{ importError }}</n-alert>
+      <n-button type="primary" :disabled="!file || (singleMonth && !fixedMonth)" :loading="busy" @click="upload">确认导入{{ scope }}历史库</n-button>
     </n-space>
   </n-modal>
 </template>
 <script setup>
 import { ref,onMounted } from 'vue'
-import { NSpace,NText,NRadioGroup,NRadioButton,NDatePicker,NButton,NModal,NInput,NAlert,useMessage } from 'naive-ui'
+import { NCheckbox,NSpace,NText,NRadioGroup,NRadioButton,NDatePicker,NButton,NModal,NInput,NAlert,useMessage } from 'naive-ui'
 import { saveScanFile } from './scanColumns'
 import { scanHistory,importHistory,exportScanHistory } from '../api'
 import ScanTable from './ScanTable.vue'
@@ -45,7 +49,7 @@ async function download(fmt) {
   } catch { message.error('导出历史记录失败') }
   finally { busy.value=false }
 }
-const year=ref(null)
+const year=ref(null),singleMonth=ref(false),fixedMonth=ref(null),importError=ref('')
 const scope=ref('外网'),month=ref(null),busy=ref(false),visible=ref(false),file=ref(null),sheet=ref('')
 const rows=ref([]),page=ref(1),size=ref(50),total=ref(0)
 async function load(p=1,s=size.value) {
@@ -69,6 +73,9 @@ function reload(type,date) {
   load()
 }
 function open() {
+  singleMonth.value=false
+  fixedMonth.value=null
+  importError.value=''
   year.value=null
   sheet.value=''
   file.value=null
@@ -78,7 +85,9 @@ async function upload() {
   const form=new FormData()
   form.append('file',file.value)
   form.append('sheet_name',sheet.value)
-  if(year.value) form.append('scan_year',year.value)
+  importError.value=''
+  if(singleMonth.value) form.append('fixed_month',fixedMonth.value)
+  else if(year.value) form.append('scan_year',year.value)
   form.append('scan_type',scope.value)
   busy.value=true
   try {
@@ -87,7 +96,7 @@ async function upload() {
     visible.value=false
     month.value=null
     await load()
-  } catch(e) { message.error(e.response?.data?.detail||'导入失败') }
+  } catch(e) { importError.value=e.response?.data?.detail||'导入失败' }
   finally { busy.value=false }
 }
 onMounted(()=>load())

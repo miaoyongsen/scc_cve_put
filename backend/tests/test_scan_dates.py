@@ -21,3 +21,11 @@ class ScanDateTests(unittest.TestCase):
 
     def test_existing_records(self):
         self.assertEqual(report_fields({"Scan Date": "2026-12-14"})["Scan Date"], "2026-12")
+
+    def test_csv_date_formats(self):
+        for token in ("14-Dec", "Dec 14", "14 December 2026", "12/14/26", "14/12/2026",
+                      "Dec 14, 2026", "12／14", "20261214", "202612", "12/2026",
+                      "2026-12-14T00:00:00Z", "12月 14日", "Dec-2026", "12/14/2026 0:00"):
+            with self.subTest(token=token):
+                self.assertEqual(scan_date(token, "2026"), "2026-12")
+        self.assertEqual(scan_date("45292"), "2024-01")

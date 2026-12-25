@@ -270,7 +270,7 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def parse_history(rows, _, year=""):
+def parse_history(rows, _, year="", fixed_month=""):
     labels = {normalize_header(h): h for h in HISTORY}
     columns, result = {}, []
     for n, row in enumerate(rows, 1):
@@ -293,9 +293,10 @@ def parse_history(rows, _, year=""):
         if not any(data.values()):
             continue
         try:
-            data["Scan Date"] = scan_date(data["Scan Date"], year)
-        except ValueError:
-            raise HTTPException(422, f"第 {n} 行 Scan Date 请检查年月或月日")
+            data["Scan Date"] = fixed_month or scan_date(data["Scan Date"], year)
+        except ValueError as exc:
+            raw = data["Scan Date"][:60] or "空白"
+            raise HTTPException(422, f"第 {n} 行 Scan Date「{raw}」无法识别，{exc}") from exc
         if not target(data) or not identifiers(data):
             raise HTTPException(422, f"第 {n} 行需填写单个域名或 IP、端口及 CVE 或漏洞名称")
         result.append(data)
@@ -324,8 +325,9 @@ def save_history(db, scope, rows, origin):
 @router.post("/history/import")
 def import_history(file: UploadFile = File(...), sheet_name: str = Form(""),
                    scan_type: Literal["内网", "外网"] = Form(...),
-                   scan_year: str = Form("", pattern=r"^(?:[1-9][0-9]{3})?$")):
-    title, rows = read_upload(file, sheet_name, parser=lambda rows, level: parse_history(rows, level, scan_year))
+                   scan_year: str = Form("", pattern=r"^(?:[1-9][0-9]{3})?$"),
+                   fixed_month: str = Form("", pattern=r"^(?:[1-9][0-9]{3}-(?:0[1-9]|1[0-2]))?$")):
+    title, rows = read_upload(file, sheet_name, parser=lambda rows, level: parse_history(rows, level, scan_year, fixed_month))
     with Session(engine) as db, db.begin():
         return save_history(db, scan_type, rows, "CSV 导入" if title == "CSV" else "Excel 导入")
 
