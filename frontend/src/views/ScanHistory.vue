@@ -1,7 +1,7 @@
 <template>
   <div>
     <n-space vertical :size="16">
-      <n-text depth="3">按 Scan Date 归档。这里只记录历史导入和已确认下发的清单，内外网分别匹配。点击日期可查看来源。</n-text>
+      <n-text depth="3">按 Scan Date 归档。这里只记录历史导入和已确认下发的清单，下方内外网选项仅用于查询和导出。点击日期可查看来源。</n-text>
       <n-space align="center">
         <n-radio-group v-model:value="scope" :disabled="busy" @update:value="v=>reload(v,month)">
           <n-radio-button value="内网">内网</n-radio-button><n-radio-button value="外网">外网</n-radio-button>
@@ -17,7 +17,7 @@
   </div>
   <n-modal v-model:show="visible" preset="card" title="导入历史漏扫记录" style="width:min(560px,94vw)" :mask-closable="!busy" :closable="!busy">
     <n-space vertical :size="16">
-      <n-alert type="info">本次导入归入「{{ scope }}」。一个文件可包含多个月份。相同月份、主机、端口和漏洞的重复记录会跳过。</n-alert>
+      <n-alert type="info">同一文件可混合内外网和多个月份。按 Affected Hosts 逐行判断，私网 IP 归内网，公网 IP 和域名归外网。相同月份、主机、端口和漏洞的重复记录会跳过。</n-alert>
       <n-text>支持 Excel 和 CSV，最大 20 MB。必填表头为 Scan Date、CVE、Finding Name、Affected Hosts、Port。Port 列可留空，历史去重时只与空端口匹配。无 CVE 时按漏洞名称匹配。日期按年月保存。仅含月日（如 12/14）时请指定年份，英文月份加两位数字时，请选择下方格式。</n-text>
       <n-checkbox v-model:checked="singleMonth" :disabled="busy">整份文件统一指定月份（忽略 Scan Date 的值）</n-checkbox>
       <n-date-picker v-if="singleMonth" type="month" v-model:formatted-value="fixedMonth" value-format="yyyy-MM"
@@ -35,7 +35,7 @@
       <input type="file" accept=".xls,.xlsx,.xlsm,.csv" :disabled="busy" @change="file=$event.target.files[0]" />
       <n-input v-if="!file?.name.toLowerCase().endsWith('.csv')" v-model:value="sheet" placeholder="工作表名（留空读取第一张表）" :disabled="busy"/>
       <n-alert v-if="importError" type="error">{{ importError }}</n-alert>
-      <n-button type="primary" :disabled="!file || (singleMonth && !fixedMonth)" :loading="busy" @click="upload">确认导入{{ scope }}历史库</n-button>
+      <n-button type="primary" :disabled="!file || (singleMonth && !fixedMonth)" :loading="busy" @click="upload">确认导入历史库</n-button>
     </n-space>
   </n-modal>
 </template>
@@ -98,11 +98,12 @@ async function upload() {
   if(singleMonth.value) form.append('fixed_month',fixedMonth.value)
   else if(format.value==='year') form.append('month_year','true')
   else if(year.value) form.append('scan_year',year.value)
-  form.append('scan_type',scope.value)
   busy.value=true
   try {
     const res=await importHistory(form)
-    message.success('新增 '+res.count+' 条，跳过重复 '+res.skipped+' 条')
+    const counts = res.counts
+    message.success('内网新增 '+counts['内网']+' 条，外网新增 '+counts['外网']+' 条，跳过重复 '+res.skipped+' 条')
+    if (res.count && !counts[scope.value]) scope.value=counts['内网'] ? '内网' : '外网'
     visible.value=false
     month.value=null
     await load()

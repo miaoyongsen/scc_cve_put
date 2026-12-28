@@ -64,3 +64,11 @@ class ScanDedupTests(unittest.TestCase):
     def test_blank_port_does_not_merge_unverified_services(self):
         rows = [finding(port=""), finding(port="", fixed="9.0.12")]
         self.assertEqual(len(analyze(enumerate(rows), [], True)["保留"]), 2)
+
+    def test_history_scope(self):
+        from app.scan_dedup import history_scope
+        for host in ("10.0.0.1", "172.16.0.1", "172.24.105.71", "172.31.255.255",
+                     "192.168.0.1", "fd00::1", "::ffff:192.168.1.1"):
+            self.assertEqual(history_scope(host), "内网", host)
+        for host in ("172.15.255.255", "172.32.0.1", "8.8.8.8", "10.1.1.1.example", "intranet.local"):
+            self.assertEqual(history_scope(host), "外网", host)

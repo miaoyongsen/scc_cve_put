@@ -17,6 +17,22 @@ def report_fields(raw):
     return fields
 
 
+PRIVATE_NETWORKS = tuple(ipaddress.ip_network(cidr) for cidr in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7",
+))
+
+
+def history_scope(host):
+    """Only literal private addresses count as internal. Never resolve DNS."""
+    try:
+        ip = ipaddress.ip_address(host.strip())
+    except ValueError:
+        return "外网"
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return "内网" if any(ip in network for network in PRIVATE_NETWORKS) else "外网"
+
+
 def target(row):
     host = row["Affected Hosts"].strip().lower()
     port = row["Port"].strip().lower()

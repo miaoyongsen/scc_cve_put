@@ -23,7 +23,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .scan_dates import scan_date
 from .scan_csv import csv_field, csv_rows
-from .scan_dedup import HISTORY, analyze, identifiers, report_fields, target
+from .scan_dedup import HISTORY, analyze, history_scope, identifiers, report_fields, target
 from .core import Base, auth, engine
 from .tabular_import import MAX_BYTES, normalize_header
 
@@ -309,6 +309,44 @@ def parse_history(rows, _, year="", fixed_month="", month_year=False):
     return result
 
 
+def history_fingerprint(scope, month, fields):
+    return digest([scope, month, target(fields), identifiers(fields)])
+
+
+def migrate_import_scopes():
+    # The backup table doubles as the completion marker. SQLite rolls back
+    # both the DDL and data changes together if any step fails.
+    with engine.begin() as conn:
+        conn.execute(text("BEGIN IMMEDIATE"))
+        if conn.scalar(text("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_scope_backup_v1'")):
+            return
+        conn.execute(text("CREATE TABLE scan_scope_backup_v1 AS SELECT * FROM scan_history WHERE 0"))
+        table = ScanHistory.__table__
+        last = 0
+        while True:
+            batch = conn.execute(select(table).where(table.c.id > last).order_by(table.c.id).limit(500)).all()
+            if not batch:
+                break
+            last = batch[-1].id
+            for row in batch:
+                if row.fields.get("来源") not in ("CSV 导入", "Excel 导入"):
+                    continue
+                scope = history_scope(row.fields["Affected Hosts"])
+                if scope == row.scope:
+                    continue
+                fingerprint = history_fingerprint(scope, row.month, row.fields)
+                conn.execute(text("INSERT INTO scan_scope_backup_v1 SELECT * FROM scan_history WHERE id=:id"),
+                             {"id": row.id})
+                if conn.scalar(select(table.c.id).where(table.c.fingerprint == fingerprint)):
+                    # The destination already has this finding. Retain the original in the backup.
+                    conn.execute(table.delete().where(table.c.id == row.id))
+                else:
+                    conn.execute(table.update().where(table.c.id == row.id).values(scope=scope, fingerprint=fingerprint))
+
+
+migrate_import_scopes()
+
+
 def save_history(db, scope, rows, origin):
     values = []
     for row in rows:
@@ -316,8 +354,7 @@ def save_history(db, scope, rows, origin):
         if row.get("_names"):
             fields["_names"] = row["_names"]
         month = fields["Scan Date"] = fields["Scan Date"][:7]
-        key = [scope, month, target(fields), identifiers(fields)]
-        values.append(dict(scope=scope, month=month, fingerprint=digest(key),
+        values.append(dict(scope=scope, month=month, fingerprint=history_fingerprint(scope, month, fields),
                            fields={**fields, "来源": origin, "来源编号": row.get("来源编号", "")}))
     if not values:
         return {"count": 0, "skipped": 0}
@@ -328,13 +365,18 @@ def save_history(db, scope, rows, origin):
 
 @router.post("/history/import")
 def import_history(file: UploadFile = File(...), sheet_name: str = Form(""),
-                   scan_type: Literal["内网", "外网"] = Form(...),
                    month_year: bool = Form(False),
                    scan_year: str = Form("", pattern=r"^(?:[1-9][0-9]{3})?$"),
                    fixed_month: str = Form("", pattern=r"^(?:[1-9][0-9]{3}-(?:0[1-9]|1[0-2]))?$")):
     title, rows = read_upload(file, sheet_name, parser=lambda rows, level: parse_history(rows, level, scan_year, fixed_month, month_year))
+    buckets = {"内网": [], "外网": []}
+    for row in rows:
+        buckets[history_scope(row["Affected Hosts"])].append(row)
+    origin = "CSV 导入" if (file.filename or "").lower().endswith(".csv") else "Excel 导入"
     with Session(engine) as db, db.begin():
-        return save_history(db, scan_type, rows, "CSV 导入" if title == "CSV" else "Excel 导入")
+        counts = {scope: save_history(db, scope, items, origin)["count"] for scope, items in buckets.items()}
+    count = sum(counts.values())
+    return {"count": count, "skipped": len(rows) - count, "counts": counts}
 
 
 @router.get("/history/export")
