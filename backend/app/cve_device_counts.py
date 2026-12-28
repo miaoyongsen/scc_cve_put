@@ -96,14 +96,15 @@ def device_count_loop(stop):
         try:
             wake_counts.clear()
             now = datetime.now(BEIJING)
-            if now.date() != scheduled:
+            run_at = now.replace(hour=8, minute=30, second=0, microsecond=0)
+            if now >= run_at and now.date() != scheduled:
                 enqueue_day(now)
                 scheduled = now.date()
             if process_one():
-                stop.wait(1)
+                stop.wait(5)
                 continue
-            midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-            wake_counts.wait(max(0, min(60, (midnight - datetime.now(BEIJING)).total_seconds())))
+            next_run = run_at if now < run_at else run_at + timedelta(days=1)
+            wake_counts.wait(max(0, min(60, (next_run - datetime.now(BEIJING)).total_seconds())))
         except Exception:
             log.exception("MDE device count worker failed")
             stop.wait(30)

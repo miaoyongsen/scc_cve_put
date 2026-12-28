@@ -127,3 +127,41 @@ def test_restart_recovers_only_expired_claims(engine, monkeypatch):
         db.scalar(select(core.Vulnerability).where(core.Vulnerability.cve == "CVE-2026-2020")).severity = "高危"
     assert counts.process_one()
     assert calls == ["CVE-2026-1010"]
+
+
+def test_morning_schedule_and_query_spacing(monkeypatch):
+    import threading
+
+    class Clock(datetime):
+        current = NOW.replace(hour=8, minute=29, second=59)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current.astimezone(tz)
+
+    stop = threading.Event()
+    scheduled, queries, waits = [], [], []
+
+    def advance(seconds):
+        waits.append(seconds)
+        Clock.current += timedelta(seconds=seconds)
+        if len(waits) >= 3:
+            stop.set()
+
+    def process():
+        if not scheduled:
+            return False
+        queries.append(Clock.current)
+        Clock.current += timedelta(seconds=2)
+        return True
+
+    monkeypatch.setattr(counts, "datetime", Clock)
+    monkeypatch.setattr(counts, "enqueue_day", scheduled.append)
+    monkeypatch.setattr(counts, "process_one", process)
+    monkeypatch.setattr(counts.wake_counts, "wait", advance)
+    monkeypatch.setattr(stop, "wait", advance)
+    counts.device_count_loop(stop)
+    due = NOW.replace(hour=8, minute=30)
+    assert scheduled == [due]
+    assert waits == [1, 5, 5]
+    assert queries == [due, due + timedelta(seconds=7)]
