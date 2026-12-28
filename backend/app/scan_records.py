@@ -23,7 +23,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .scan_dates import scan_date
 from .scan_csv import csv_field, csv_rows
-from .scan_dedup import (ALIASES, HISTORY, PORT_SEPARATOR, analyze, history_scope, identifiers,
+from .scan_dedup import (ALIASES, HISTORY, PORT_SEPARATOR, analyze, finding_keys, history_scope, identifiers,
                          normalize_port, region_value, report_fields, split_ports, target)
 from .core import Base, auth, engine
 from .tabular_import import MAX_BYTES, normalize_header
@@ -218,11 +218,14 @@ def import_records(
         record["fields"]["Scan Date"] = scan_month
         record["fields"].update({"漏扫月份": scan_month, "漏扫类型": scan_type})
     with Session(engine) as db, db.begin():
-        db.execute(insert(ScanRecord), records)
+        db.execute(text("BEGIN IMMEDIATE"))
+        fresh = unique_findings(db, ScanRecord, (r["fields"] for r in records))
+        if fresh:
+            db.execute(insert(ScanRecord), [{"fields": fields} for fields in fresh])
         # Include earlier batches in the same scope, without adding anything to history.
         options = ScanOptions(month=scan_month, scan_type=scan_type)
         result = preview(db, options)
-    return {"sheet": title, "count": len(records), "skipped": skipped,
+    return {"sheet": title, "count": len(fresh), "skipped": skipped, "duplicates": len(records) - len(fresh),
             "options": options.model_dump(exclude={"revision"}), "dedup": result}
 
 
@@ -408,7 +411,57 @@ def parse_history(rows, _, year="", fixed_month="", month_year=False):
     return result
 
 
-def history_fingerprint(scope, month, fields):
+def stored_keys(db, model, exclude=None):
+    # Recompute from saved fields so pre-MD5 records and legacy duplicates
+    # remain intact and continue to match even after one copy is deleted.
+    port = "Port" if model is ScanHistory else "Affected Ports"
+    fields = model.fields
+    query = select(fields["Affected Hosts"].as_string(), fields[port].as_string(),
+                   fields["CVE"].as_string(), fields["Finding Name"].as_string(), fields["_names"])
+    if exclude is not None:
+        query = query.where(model.id != exclude)
+    for host, port_value, cve, name, names in db.execute(query.execution_options(yield_per=500)):
+        yield from finding_keys({"Affected Hosts": host or "", "Port": port_value or "",
+                                 "CVE": cve or "", "Finding Name": name or "", "_names": names or []})
+
+
+def record_keys(fields):
+    return finding_keys({**report_fields(fields), "_names": fields.get("_names", [])})
+
+
+def unique_findings(db, model, rows):
+    seen = set(stored_keys(db, model))
+    result = []
+    for row in rows:
+        keys = record_keys(row)
+        if not keys:  # No reliable match, keep the raw finding for manual review.
+            result.append(row)
+            continue
+        remaining = [code for fp, code in keys.items() if fp not in seen]
+        if not remaining:
+            continue
+        if len(remaining) != len(keys):
+            row = {**row, "CVE": ", ".join(c for c in remaining if not c.startswith("name:")),
+                   "_names": [c for c in remaining if c.startswith("name:")]}
+        seen.update(keys)
+        result.append(row)
+    return result
+
+
+def check_new_keys(db, row, fields):
+    added = record_keys(fields).keys() - record_keys(row.fields).keys()
+    if added and not added.isdisjoint(stored_keys(db, type(row), row.id)):
+        raise HTTPException(409, "已存在相同主机、端口和漏洞的记录")
+
+
+def history_fingerprint(fields):
+    keys = sorted(record_keys(fields))
+    if len(keys) == 1:
+        return keys[0]
+    return hashlib.md5(json.dumps(keys).encode(), usedforsecurity=False).hexdigest()
+
+
+def legacy_history_fingerprint(scope, month, fields):
     return digest([scope, month, target(fields), identifiers(fields)])
 
 
@@ -433,7 +486,7 @@ def migrate_import_scopes():
                 scope = history_scope(row.fields["Affected Hosts"])
                 if scope == row.scope:
                     continue
-                fingerprint = history_fingerprint(scope, row.month, row.fields)
+                fingerprint = legacy_history_fingerprint(scope, row.month, row.fields)
                 conn.execute(text("INSERT INTO scan_scope_backup_v1 SELECT * FROM scan_history WHERE id=:id"),
                              {"id": row.id})
                 if conn.scalar(select(table.c.id).where(table.c.fingerprint == fingerprint)):
@@ -459,7 +512,7 @@ def migrate_zero_ports():
         backup = text("SELECT id, scope, month, fields FROM scan_zero_history_v1").columns(fields=JSON)
         for row in conn.execute(backup):
             fields = {**row.fields, "Port": ""}
-            key = history_fingerprint(row.scope, row.month, fields)
+            key = legacy_history_fingerprint(row.scope, row.month, fields)
             other = conn.scalar(select(table.c.id).where(table.c.fingerprint == key, table.c.id != row.id))
             if other is not None:
                 conn.execute(table.delete().where(table.c.id == row.id))
@@ -595,13 +648,15 @@ def edit_finding(uid: int, edit: ScanEdit):
             updated = {**row.fields, **fields}
             if any(fields[h] != row.fields.get(h) for h in ("Finding Name", "CVE")):
                 updated.pop("_names", None)
-            fingerprint = history_fingerprint(scope, month, updated)
-            if db.scalar(select(ScanHistory.id).where(ScanHistory.fingerprint == fingerprint, ScanHistory.id != row.id)):
-                raise HTTPException(409, "该月份已存在相同的历史漏洞")
+            check_new_keys(db, row, updated)
+            fingerprint = (history_fingerprint(updated) if record_keys(updated) != record_keys(row.fields)
+                           else row.fingerprint)
             row.scope, row.month, row.fields, row.fingerprint = scope, month, updated, fingerprint
         else:
-            row.fields = {**{k: v for k, v in row.fields.items() if k != "Team"}, **{ALIASES.get(k, k): v for k, v in fields.items()},
-                          "漏扫月份": month, "漏扫类型": edit.scan_type}
+            updated = {**{k: v for k, v in row.fields.items() if k != "Team"}, **{ALIASES.get(k, k): v for k, v in fields.items()},
+                       "漏扫月份": month, "漏扫类型": edit.scan_type}
+            check_new_keys(db, row, updated)
+            row.fields = updated
     return {"id": uid}
 
 
@@ -613,8 +668,10 @@ def remove_finding(uid: int, revision: str):
 
 
 def save_history(db, scope, rows, origin):
+    if not rows:
+        return {"count": 0, "skipped": 0}
     values = []
-    for row in rows:
+    for row in unique_findings(db, ScanHistory, rows):
         fields = {h: row[h] for h in HISTORY}
         if row.get("_fix_history"):
             fields["_fix_history"] = row["_fix_history"]
@@ -622,13 +679,13 @@ def save_history(db, scope, rows, origin):
         if row.get("_names"):
             fields["_names"] = row["_names"]
         month = fields["Scan Date"] = fields["Scan Date"][:7]
-        values.append(dict(scope=scope, month=month, fingerprint=history_fingerprint(scope, month, fields),
+        values.append(dict(scope=scope, month=month, fingerprint=history_fingerprint(fields),
                            fields={**fields, "来源": origin, "来源编号": row.get("来源编号", "")}))
     if not values:
-        return {"count": 0, "skipped": 0}
+        return {"count": 0, "skipped": len(rows)}
     stmt = sqlite_insert(ScanHistory.__table__).on_conflict_do_nothing(index_elements=["fingerprint"])
     count = db.connection().execute(stmt, values).rowcount
-    return {"count": count, "skipped": len(values) - count}
+    return {"count": count, "skipped": len(rows) - count}
 
 
 @router.post("/history/import")
@@ -642,6 +699,7 @@ def import_history(file: UploadFile = File(...), sheet_name: str = Form(""),
         buckets[history_scope(row["Affected Hosts"])].append(row)
     origin = "CSV 导入" if (file.filename or "").lower().endswith(".csv") else "Excel 导入"
     with Session(engine) as db, db.begin():
+        db.execute(text("BEGIN IMMEDIATE"))
         counts = {scope: save_history(db, scope, items, origin)["count"] for scope, items in buckets.items()}
     count = sum(counts.values())
     return {"count": count, "skipped": len(rows) - count, "counts": counts}
@@ -694,8 +752,7 @@ def preview(db, opts):
                if not level or r.fields.get("Severity", "").strip().casefold() == level)
     previous = []
     if opts.history:
-        previous = ((r["Scan Date"][:7], r) for r in db.scalars(select(ScanHistory.fields).where(
-            ScanHistory.scope == opts.scan_type, ScanHistory.month < opts.month).execution_options(yield_per=200)))
+        previous = ((r["Scan Date"][:7], r) for r in db.scalars(select(ScanHistory.fields).execution_options(yield_per=200)))
     result = analyze(records, previous, opts.merge)
     return {"groups": result, "revision": digest([opts.model_dump(exclude={"revision"}), result])}
 
@@ -749,3 +806,4 @@ def export_dedup(opts: ScanOptions):
     book.save(output)
     return Response(output.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": 'attachment; filename="remediation.xlsx"'})
+

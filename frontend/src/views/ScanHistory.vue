@@ -17,7 +17,7 @@
   </div>
   <n-modal v-model:show="visible" preset="card" title="导入历史漏扫记录" style="width:min(560px,94vw)" :mask-closable="!busy" :closable="!busy">
     <n-space vertical :size="16">
-      <n-alert type="info">同一文件可混合内外网和多个月份。按 Affected Hosts 逐行判断，私网 IP 归内网，公网 IP 和域名归外网。相同月份、主机、端口和漏洞的重复记录会跳过。</n-alert>
+      <n-alert type="info">同一文件可混合内外网和多个月份。按 Affected Hosts 逐行判断，私网 IP 归内网，公网 IP 和域名归外网。历史库按 IP 或域名、端口和 CVE 判重，跨月份、跨内外网跳过重复项，不覆盖原记录。</n-alert>
       <n-text>支持 Excel 和 CSV，最大 20 MB。必填表头为 Scan Date、CVE、Finding Name、Affected Hosts、Port。Port 列可留空，历史去重时只与空端口匹配。无 CVE 时按漏洞名称匹配。日期按年月保存。仅含月日（如 12/14）时请指定年份，英文月份加两位数字时，请选择下方格式。</n-text>
       <n-checkbox v-model:checked="singleMonth" :disabled="busy">整份文件统一指定月份（忽略 Scan Date 的值）</n-checkbox>
       <n-date-picker v-if="singleMonth" type="month" v-model:formatted-value="fixedMonth" value-format="yyyy-MM"
@@ -124,3 +124,4 @@ async function upload() {
 }
 onMounted(()=>load())
 </script>
+

@@ -87,7 +87,7 @@
       <label v-if="!isCsv">工作表名（选填）
         <n-input v-model:value="sheet" :disabled="saving" placeholder="留空读取第一张工作表" clearable/>
       </label>
-      <n-text depth="3">导入后自动对当月同一内外网类型的全部记录去重，保留原始数据。支持 Excel 和 CSV，最大 20 MB。可使用 Nessus 或历史表头。Scan Date 只保存年月。只有月日时使用所选年份，月份须与所选月份一致。日期为空时使用所选年月。</n-text>
+      <n-text depth="3">普通记录按 IP 或域名、端口和 CVE 判重，无 CVE 时使用漏洞名称。跨月份、跨内外网跳过重复项，不覆盖原记录。支持 Excel 和 CSV，最大 20 MB。可使用 Nessus 或历史表头。Scan Date 只保存年月。只有月日时使用所选年份，月份须与所选月份一致。日期为空时使用所选年月。</n-text>
       <n-alert v-if="error" type="error">{{ error }}</n-alert>
       <n-space justify="end">
         <n-button :disabled="saving" @click="visible=false">取消</n-button>
@@ -316,7 +316,7 @@ async function upload() {
     scope.value = result.options
     initialResult.value = result.dedup
     resultsOpen.value = true
-    message.success('已从「' + result.sheet + '」导入 ' + result.count + ' 条，按等级跳过 ' + result.skipped + ' 条')
+    message.success('已从「' + result.sheet + '」导入 ' + result.count + ' 条，按等级跳过 ' + result.skipped + ' 条，跳过重复 ' + (result.duplicates || 0) + ' 条')
     await resetFilters()
   } catch (e) {
     const detail = e.response?.data?.detail
@@ -371,3 +371,4 @@ onMounted(async () => {
 .pager { display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; flex-wrap:wrap; gap:10px }
 input { max-width:100% }
 </style>
+

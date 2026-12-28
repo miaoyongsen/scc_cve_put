@@ -1,5 +1,7 @@
 """Pure matching rules for monthly scan reports. Never resolve host names."""
+import hashlib
 import ipaddress
+import json
 import re
 from collections import defaultdict
 
@@ -86,6 +88,18 @@ def identifiers(row):
     return ["name:" + name] if name else []
 
 
+def finding_md5(key, code):
+    # JSON preserves field boundaries, including an empty port and IPv6 addresses.
+    _, host, port = key
+    payload = json.dumps([host, port, code], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.md5(payload.encode("utf-8"), usedforsecurity=False).hexdigest()
+
+
+def finding_keys(row):
+    key = target(row)
+    return {finding_md5(key, code): code for code in identifiers(row)} if key else {}
+
+
 def product_version(row):
     # Require an unambiguous plugin result, including a single installed version.
     output = row["Raw Scan Result"]
@@ -110,10 +124,8 @@ def product_version(row):
 def analyze(records, history, merge):
     known = {}
     for date, row in history:
-        key = target(row)
-        if key:
-            for code in identifiers(row):
-                known[key, code] = max(date, known.get((key, code), ""))
+        for fingerprint in finding_keys(row):
+            known[fingerprint] = max(date, known.get(fingerprint, ""))
     groups = defaultdict(list)
     excluded, merged, kept = [], [], []
     for rid, raw in records:
@@ -124,10 +136,10 @@ def analyze(records, history, merge):
             row["_fix_history"] = raw["_fix_history"]
             row["_fix_auto"] = raw.get("_fix_auto", False)
         key, codes = target(row), identifiers(row)
-        hits = [c for c in codes if (key, c) in known]
+        hits = {code: known[fp] for fp, code in finding_keys(row).items() if fp in known}
         if hits:
             row["原因"] = "历史命中 " + "、".join(
-                ("同名漏洞" if c.startswith("name:") else c) + " (" + known[key, c] + ")" for c in hits)
+                ("同名漏洞" if c.startswith("name:") else c) + " (" + hits[c] + ")" for c in hits)
             if len(hits) == len(codes):
                 excluded.append(row)
                 continue
@@ -166,3 +178,4 @@ def analyze(records, history, merge):
         best["原因"] = best["原因"].strip() or "保留"
         kept.append(best)
     return {"保留": kept, "历史排除": excluded, "版本合并": merged}
+

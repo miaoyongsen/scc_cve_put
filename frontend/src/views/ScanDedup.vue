@@ -10,7 +10,7 @@
         <n-button type="primary" :loading="busy" :disabled="!filters.month" @click="preview">查询结果</n-button>
       </n-space>
       <n-alert type="info" :show-icon="false">
-        导入后自动汇总当月同一内外网类型的全部批次和等级，仅与此前月份的同类历史库匹配。域名和 IP 分开匹配，端口必须一致。历史按 CVE 匹配，无编号时按漏洞名称匹配。
+        导入后自动汇总当月同一内外网类型的全部批次和等级，与全部月份、内外网的历史记录匹配。域名和 IP 分开匹配，端口必须一致。历史按 CVE 匹配，无编号时按漏洞名称匹配。
         同产品仅在安装版本相同且修复版本分支一致时合并，无法判断的单独保留。原始漏扫记录不变。
       </n-alert>
       <template v-if="result">
@@ -67,7 +67,7 @@ function preview() {
   })
 }
 function confirm() {
-  if(!window.confirm('确认已下发 '+filters.month+' '+filters.scan_type+' 全部 '+groups.value['保留'].length+' 条保留记录？加入历史后，后续月份将排除对应漏洞。此操作不会发送消息。')) return
+  if(!window.confirm('确认已下发 '+filters.month+' '+filters.scan_type+' 全部 '+groups.value['保留'].length+' 条保留记录？加入历史后，再次去重时将排除对应漏洞。此操作不会发送消息。')) return
   run(async data=>{
     const res=await confirmScans(data)
     if (res.count) emit('changed')
@@ -87,3 +87,4 @@ function download() {
 }
 if (!result.value && filters.month) preview()
 </script>
+
