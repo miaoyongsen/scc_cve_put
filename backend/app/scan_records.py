@@ -24,7 +24,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from .scan_dates import scan_date
 from .scan_csv import csv_field, csv_rows
 from .scan_dedup import (ALIASES, HISTORY, PORT_SEPARATOR, analyze, history_scope, identifiers,
-                         normalize_port, report_fields, split_ports, target)
+                         normalize_port, region_value, report_fields, split_ports, target)
 from .core import Base, auth, engine
 from .tabular_import import MAX_BYTES, normalize_header
 
@@ -161,6 +161,8 @@ def parse_rows(rows, severity):
             if target and fields.get("Severity", "").strip().casefold() != target:
                 skipped += 1
                 continue
+            fields["Region"] = region_value(fields)
+            fields.pop("Team", None)
             fields["Affected Ports"] = normalize_port(fields.get("Affected Ports"))
             if PORT_SEPARATOR.search(fields["Affected Ports"]):
                 records.extend({"fields": item} for item in expand_ports(fields, "Affected Ports", n))
@@ -281,7 +283,7 @@ def list_records(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le
             meta = {"ID": k.uid, "Scan Date": k.month, "漏扫类型": k.scope}
             items.append({**report_fields(fields), **meta, "id": f"history-{k.rid}" if k.archived else k.rid,
                           "archived": bool(k.archived), "revision": digest([fields, k.scope]),
-                          "details": {"ID": k.uid, **{h: v for h, v in fields.items() if not h.startswith("_")}, **meta}})
+                          "details": {"ID": k.uid, **{h: v for h, v in fields.items() if not h.startswith("_") and h != "Team"}, "Region": region_value(fields), **meta}})
         return {"headers": ("ID", "Scan Date", "漏扫类型", *HISTORY[1:]), "total": total, "items": items}
 
 
@@ -364,6 +366,7 @@ def digest(value):
 
 def parse_history(rows, _, year="", fixed_month="", month_year=False):
     labels = {normalize_header(h): h for h in HISTORY}
+    labels["team"] = "Team"
     columns, result = {}, []
     for n, row in enumerate(rows, 1):
         if not columns:
@@ -382,6 +385,8 @@ def parse_history(rows, _, year="", fixed_month="", month_year=False):
             continue
         data = {h: cell_text(row[columns[h]]).strip() if h in columns and columns[h] < len(row)
                 else "" for h in HISTORY}
+        if "Team" in columns and columns["Team"] < len(row) and not data["Region"]:
+            data["Region"] = cell_text(row[columns["Team"]]).strip()
         if not any(data.values()):
             continue
         try:
@@ -560,7 +565,7 @@ def edit_finding(uid: int, edit: ScanEdit):
                 raise HTTPException(409, "该月份已存在相同的历史漏洞")
             row.scope, row.month, row.fields, row.fingerprint = scope, month, updated, fingerprint
         else:
-            row.fields = {**row.fields, **{ALIASES.get(k, k): v for k, v in fields.items()},
+            row.fields = {**{k: v for k, v in row.fields.items() if k != "Team"}, **{ALIASES.get(k, k): v for k, v in fields.items()},
                           "漏扫月份": month, "漏扫类型": edit.scan_type}
     return {"id": uid}
 
@@ -682,7 +687,7 @@ def export_dedup(opts: ScanOptions):
     with Session(engine) as db:
         groups = checked_result(db, opts)
     book = Workbook(write_only=True)
-    headers = HISTORY + ("漏扫类型", "Team", "产品", "修复版本", "来源编号", "原因")
+    headers = HISTORY + ("漏扫类型", "产品", "修复版本", "来源编号", "原因")
     for name, rows in groups.items():
         sheet = book.create_sheet("整改清单" if name == "保留" else name)
         sheet.freeze_panes = "A2"

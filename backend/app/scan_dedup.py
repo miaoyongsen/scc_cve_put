@@ -11,8 +11,13 @@ VERSION = re.compile(r"^\s*(Installed|Fixed) version\s*:\s*(\d{1,8}(?:\.\d{1,8})
 RANK = {"critical": 5, "high": 4, "medium": 3, "low": 2, "info": 1}
 
 
+def region_value(raw):
+    return (raw.get("Region") or "").strip() or (raw.get("Team") or "").strip()
+
+
 def report_fields(raw):
     fields = {key: raw.get(key) or raw.get(ALIASES.get(key, key), "") for key in HISTORY}
+    fields["Region"] = region_value(raw)
     fields["Port"] = normalize_port(fields["Port"])
     fields["Scan Date"] = raw.get("漏扫月份") or fields["Scan Date"][:7]
     return fields
@@ -114,7 +119,7 @@ def analyze(records, history, merge):
     for rid, raw in records:
         row = {k: v.strip() for k, v in report_fields(raw).items()}
         row.update({"编号": str(rid), "原因": "",
-                    "Team": raw.get("Team", ""), "产品": "", "修复版本": "", "来源编号": str(rid)})
+                    "产品": "", "修复版本": "", "来源编号": str(rid)})
         key, codes = target(row), identifiers(row)
         hits = [c for c in codes if (key, c) in known]
         if hits:
@@ -149,7 +154,7 @@ def analyze(records, history, merge):
             best["CVE"] = ", ".join(code for code in all_ids if not code.startswith("name:"))
             best["_names"] = [code for code in all_ids if code.startswith("name:")]
             best["Severity"] = max((r["Severity"] for r in rows), key=lambda s: RANK.get(s.lower(), 0))
-            for field in ("Owner", "Region", "Team"):
+            for field in ("Owner", "Region"):
                 best[field] = ", ".join(dict.fromkeys(r[field] for r in rows if r.get(field)))
             best["原因"] += f" 合并 {len(rows)} 条，保留最高修复版本"
             for row in rows[1:]:

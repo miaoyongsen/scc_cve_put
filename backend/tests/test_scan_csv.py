@@ -21,7 +21,9 @@ class ScanCsvTests(unittest.TestCase):
         self.assertEqual(result["Port"], "443")
         self.assertEqual(result["Advice"], "Upgrade")
         self.assertEqual(result["Raw Scan Result"], "Result")
-        self.assertEqual(result["Region"], "")
+        self.assertEqual(result["Region"], "A")
+        self.assertEqual(report_fields({"Region": " ", "Team": "B"})["Region"], "B")
+        self.assertEqual(report_fields({"Region": "C", "Team": "B"})["Region"], "C")
 
     def test_csv_formula(self):
         self.assertEqual(csv_field("=1+1"), "'=1+1")
