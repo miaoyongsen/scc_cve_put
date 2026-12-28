@@ -11,6 +11,38 @@ _AMP = re.compile(_PROTECTED + rb"|&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[\da-fA-
 _CONTROL = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
+_TEXT = re.compile(
+    _PROTECTED + rb"|<((?:[\w.-]+:)?(?:title|description|summary|content|encoded))"
+    rb"(?:\s[^<>]*)?>((?:(?!<\1[\s>]).)*?)</\1\s*>", re.S)
+_LITERAL = re.compile(_PROTECTED + rb"|<|]]>|&#(?:\d+|x[\da-fA-F]+);", re.S)
+
+
+def _literal(match):
+    token = match[0]
+    if token == b"<":
+        return b"&lt;"
+    if token == b"]]>":
+        return b"]]&gt;"
+    if token.startswith(b"&#"):
+        try:
+            ET.fromstring(b"<x>" + token + b"</x>")
+        except ET.ParseError:
+            return b"&amp;" + token[1:]
+    return token
+
+
+def _repair_field(match):
+    if not match[1]:
+        return match[0]
+    body = match[2]
+    # Never absorb another feed field into a damaged text element.
+    if re.search(rb"</?(?:[\w.-]+:)?(?:item|entry|title|description|summary|content|encoded|link|guid|pubDate)\b", body):
+        return match[0]
+    body = body.decode("utf-8", "replace").replace("\ufffe", "\ufffd").replace("\uffff", "\ufffd").encode()
+    return (match[0][:match.start(2)-match.start()] + _LITERAL.sub(_literal, body)
+            + match[0][match.end(2)-match.start():])
+
+
 def _isolate(data, stats):
     # Preserve inherited namespaces when validating individual records.
     parser = ET.XMLPullParser(events=("start", "start-ns", "end-ns"))
@@ -42,10 +74,16 @@ def _isolate(data, stats):
     kept = []
     cursor = skipped = 0
     start = None
+    number = 0
+    utf8 = not re.match(rb'(?:\xef\xbb\xbf)?<\?xml\b[^>]*encoding\s*=\s*["\x27](?!utf-?8["\x27])', data, re.I)
 
     def reject(end, reason):
         nonlocal cursor, skipped
         skipped += 1
+        if skipped == 1:
+            cve = re.search(rb"\bCVE-\d{4}-\d{4,12}\b", data[start:end], re.I)
+            hint = " " + cve[0].decode() if cve else ""
+            stats["first_failure"] = "第 {} 条{}：{}".format(number, hint, reason)
         if skipped <= 3:
             log.warning("Skipping feed record: %s raw=%r", reason, data[start:min(start+240, end)])
         kept.append(data[cursor:start])
@@ -57,14 +95,28 @@ def _isolate(data, stats):
         if not match[1]:
             if start is not None:
                 reject(match.start(), "missing closing tag")
+            number += 1
             start = match.start()
             if not match[0].endswith(b"/>"):
                 continue
         if start is not None:
+            record = data[start:match.end()]
             try:
-                ET.fromstring(wrapper + data[start:match.end()] + b"</wrapper>")
+                ET.fromstring(wrapper + record + b"</wrapper>")
             except ET.ParseError as exc:
-                reject(match.end(), exc)
+                if not utf8 or len(record) > 512 * 1024:
+                    reject(match.end(), exc)
+                    start = None
+                    continue
+                fixed = _TEXT.sub(_repair_field, record)
+                try:
+                    ET.fromstring(wrapper + fixed + b"</wrapper>")
+                except ET.ParseError:
+                    reject(match.end(), exc)
+                else:
+                    kept.extend((data[cursor:start], fixed))
+                    cursor = match.end()
+                    stats["repaired"] = stats.get("repaired", 0) + 1
             start = None
     if start is not None:
         end = data.rfind(b"</channel>" if root == "rss" else b"</")
@@ -73,6 +125,8 @@ def _isolate(data, stats):
     kept.append(data[cursor:])
     result = ET.fromstring(b"".join(kept))
     stats["skipped"] = skipped
+    if skipped:
+        stats["reason"] += "；单条解析失败：" + stats["first_failure"]
     return result
 
 
