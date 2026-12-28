@@ -72,3 +72,27 @@ def test_legacy_duplicates_survive_until_deleted(client):
         assert len(items) == size and items[0]["Fix"] == "keep"
         assert client.delete("item/" + str(items[0]["ID"]), params={"revision": items[0]["revision"]}).is_success
     assert upload(client, [row], history=True)["count"] == 1
+
+
+@pytest.mark.parametrize("history", [False, True])
+def test_notice_defaults_to_beijing_import_date(client, monkeypatch, history):
+    from datetime import datetime, timezone
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2027, 1, 1, 16, 30, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(scans, "datetime", Clock)
+    upload(client, ["Test,one.example,443,,note"], history=history)
+    data = ("Scan Date,Finding Name,Affected Hosts,Port,CVE,通知日\n"
+            "2026-12,Test,two.example,443,,   \n"
+            "2026-12,Test,three.example,443,,2026-12-01\n")
+    response = client.post("history/import" if history else "import",
+                           files={"file": ("scan.csv", data.encode("utf-8-sig"))},
+                           data={"scan_month": "2026-12", "scan_type": "外网"})
+    assert response.status_code == 200, response.text
+    upload(client, ["Test,three.example,443,,note"], history=history)
+    dates = {r["Affected Hosts"]: r["通知日"] for r in client.get("").json()["items"]}
+    assert dates == {"one.example": "2027-01-02", "two.example": "2027-01-02",
+                     "three.example": "2026-12-01"}

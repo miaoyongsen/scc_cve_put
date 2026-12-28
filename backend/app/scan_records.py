@@ -197,6 +197,13 @@ def read_upload(file, sheet_name, severity="", parser=parse_rows):
         raise HTTPException(422, "无法读取表格，请检查文件格式、编码或是否加密") from exc
 
 
+def default_notice_date(rows):
+    today = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+    for fields in rows:
+        if not fields.get("通知日", "").strip():
+            fields["通知日"] = today
+
+
 @router.post("/import")
 def import_records(
     file: UploadFile = File(...),
@@ -206,6 +213,7 @@ def import_records(
     scan_type: Literal["内网", "外网"] = Form(...),
 ):
     title, (records, skipped) = read_upload(file, sheet_name, severity)
+    default_notice_date(record["fields"] for record in records)
     for record in records:
         value = record["fields"].get("Scan Date", "").strip()
         if value:
@@ -694,6 +702,7 @@ def import_history(file: UploadFile = File(...), sheet_name: str = Form(""),
                    scan_year: str = Form("", pattern=r"^(?:[1-9][0-9]{3})?$"),
                    fixed_month: str = Form("", pattern=r"^(?:[1-9][0-9]{3}-(?:0[1-9]|1[0-2]))?$")):
     title, rows = read_upload(file, sheet_name, parser=lambda rows, level: parse_history(rows, level, scan_year, fixed_month, month_year))
+    default_notice_date(rows)
     buckets = {"内网": [], "外网": []}
     for row in rows:
         buckets[history_scope(row["Affected Hosts"])].append(row)
