@@ -18,7 +18,7 @@
   <n-modal v-model:show="visible" preset="card" title="导入历史漏扫记录" style="width:min(560px,94vw)" :mask-closable="!busy" :closable="!busy">
     <n-space vertical :size="16">
       <n-alert type="info">本次导入归入「{{ scope }}」。一个文件可包含多个月份。相同月份、主机、端口和漏洞的重复记录会跳过。</n-alert>
-      <n-text>支持 Excel 和 CSV，最大 20 MB。必填表头为 Scan Date、CVE、Finding Name、Affected Hosts、Port。无 CVE 时按漏洞名称匹配。日期按年月保存。仅含月日（如 12/14）时请指定年份，英文月份加两位数字时，请选择下方格式。</n-text>
+      <n-text>支持 Excel 和 CSV，最大 20 MB。必填表头为 Scan Date、CVE、Finding Name、Affected Hosts、Port。Port 列可留空，历史去重时只与空端口匹配。无 CVE 时按漏洞名称匹配。日期按年月保存。仅含月日（如 12/14）时请指定年份，英文月份加两位数字时，请选择下方格式。</n-text>
       <n-checkbox v-model:checked="singleMonth" :disabled="busy">整份文件统一指定月份（忽略 Scan Date 的值）</n-checkbox>
       <n-date-picker v-if="singleMonth" type="month" v-model:formatted-value="fixedMonth" value-format="yyyy-MM"
         placeholder="请选择整份文件的漏扫月份" :disabled="busy"/>
@@ -57,7 +57,7 @@ async function download(fmt) {
   } catch { message.error('导出历史记录失败') }
   finally { busy.value=false }
 }
-const format=ref('day'),year=ref(null),singleMonth=ref(false),fixedMonth=ref(null),importError=ref('')
+const format=ref('year'),year=ref(null),singleMonth=ref(false),fixedMonth=ref(null),importError=ref('')
 const scope=ref('外网'),month=ref(null),busy=ref(false),visible=ref(false),file=ref(null),sheet=ref('')
 const rows=ref([]),page=ref(1),size=ref(50),total=ref(0)
 async function load(p=1,s=size.value) {
@@ -81,7 +81,7 @@ function reload(type,date) {
   load()
 }
 function open() {
-  format.value='day'
+  format.value='year'
   singleMonth.value=false
   fixedMonth.value=null
   importError.value=''

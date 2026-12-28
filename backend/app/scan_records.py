@@ -297,8 +297,12 @@ def parse_history(rows, _, year="", fixed_month="", month_year=False):
         except ValueError as exc:
             raw = data["Scan Date"][:60] or "空白"
             raise HTTPException(422, f"第 {n} 行 Scan Date「{raw}」无法识别，{exc}") from exc
-        if not target(data) or not identifiers(data):
-            raise HTTPException(422, f"第 {n} 行需填写单个域名或 IP、端口及 CVE 或漏洞名称")
+        if not target(data):
+            if not target({**data, "Port": ""}):
+                raise HTTPException(422, f"第 {n} 行 Affected Hosts 需填写单个域名或 IP")
+            raise HTTPException(422, f"第 {n} 行 Port「{data['Port'][:40]}」格式错误，请填写单个端口或留空")
+        if not identifiers(data):
+            raise HTTPException(422, f"第 {n} 行需填写 CVE 或 Finding Name")
         result.append(data)
     if not result:
         raise HTTPException(422, "未识别到历史数据，请检查工作表及 Scan Date、Affected Hosts、Port、CVE、Finding Name 表头")

@@ -20,7 +20,10 @@ def report_fields(raw):
 def target(row):
     host = row["Affected Hosts"].strip().lower()
     port = row["Port"].strip().lower()
-    if not host or host in ("-", "/", "n/a", "unknown") or not re.fullmatch(r"\d{1,5}(?:/(?:tcp|udp))?", port):
+    if not host or host in ("-", "/", "n/a", "unknown"):
+        return None
+    # A host-level finding has no port. Keep the empty string as a distinct key.
+    if port and not re.fullmatch(r"\d{1,5}(?:/(?:tcp|udp))?", port):
         return None
     try:
         ip = ipaddress.ip_address(host)
@@ -88,10 +91,12 @@ def analyze(records, history, merge):
             product, installed, fixed = parsed
             row["产品"] = product
             row["修复版本"] = ".".join(map(str, fixed))
-            if merge and key and codes:
+            if merge and key and key[2] and codes:
                 group = (key, product.casefold(), installed, fixed[:2])
         if not key:
             row["原因"] += " 主机或端口不明确，单独保留"
+        elif merge and not key[2]:
+            row["原因"] += " 端口为空，单独保留"
         elif merge and len(group) == 1:
             row["原因"] += " 无法可靠比较版本，单独保留"
         groups[group].append((parsed[2] if parsed else (), row))

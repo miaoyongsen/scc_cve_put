@@ -51,3 +51,16 @@ class ScanDedupTests(unittest.TestCase):
         self.assertEqual(best["CVE"], "")
         result = analyze(enumerate(rows), [("2026-11", best)], True)
         self.assertEqual(len(result["历史排除"]), 2)
+
+    def test_blank_port_history_is_not_a_wildcard(self):
+        rows = [finding(port=""), finding(port="443"), finding(port="0")]
+        old = analyze([(1, rows[0])], [], True)["保留"][0]
+        result = analyze(enumerate(rows), [("2024-11", old)], True)
+        self.assertEqual([r["Port"] for r in result["历史排除"]], [""])
+        self.assertEqual([r["Port"] for r in result["保留"]], ["443", "0"])
+        result = analyze([(1, rows[0])], [("2024-11", dict(old, Port="443"))], True)
+        self.assertEqual(len(result["保留"]), 1)
+
+    def test_blank_port_does_not_merge_unverified_services(self):
+        rows = [finding(port=""), finding(port="", fixed="9.0.12")]
+        self.assertEqual(len(analyze(enumerate(rows), [], True)["保留"]), 2)
