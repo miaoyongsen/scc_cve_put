@@ -1,7 +1,7 @@
 <template>
   <div>
     <n-space vertical :size="16">
-      <n-text depth="3">按 Scan Date 归档。这里只记录历史导入和已确认下发的清单，下方内外网选项仅用于查询和导出。点击日期可查看来源。</n-text>
+      <n-text depth="3">按 Scan Date 归档。这里只记录历史导入和已确认下发的清单，下方内外网选项仅用于查询和导出。点击 ID 可查看详情。</n-text>
       <n-space align="center">
         <n-radio-group v-model:value="scope" :disabled="busy" @update:value="v=>reload(v,month)">
           <n-radio-button value="内网">内网</n-radio-button><n-radio-button value="外网">外网</n-radio-button>
@@ -38,6 +38,11 @@
       <n-button type="primary" :disabled="!file || (singleMonth && !fixedMonth)" :loading="busy" @click="upload">确认导入历史库</n-button>
     </n-space>
   </n-modal>
+  <n-modal v-model:show="showDetail" preset="card" title="历史漏扫详情" style="width:min(800px,94vw)">
+    <div style="max-height:65vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere">
+      <p v-for="key in headers" :key="key"><b>{{ key }}</b>　{{ detail[key] || '—' }}</p>
+    </div>
+  </n-modal>
 </template>
 <script setup>
 const emit = defineEmits(['changed'])
@@ -47,8 +52,10 @@ import { saveScanFile } from './scanColumns'
 import { scanHistory,importHistory,exportScanHistory } from '../api'
 import ScanTable from './ScanTable.vue'
 const message=useMessage(),headers=ref([])
+const detail=ref({}),showDetail=ref(false)
 function showSource(row) {
-  message.info([scope.value,row['来源'],row['来源编号'] && '来源编号 '+row['来源编号']].filter(Boolean).join(' · '))
+  detail.value=row
+  showDetail.value=true
 }
 async function download(fmt) {
   busy.value=true
@@ -60,7 +67,7 @@ async function download(fmt) {
 }
 const format=ref('year'),year=ref(null),singleMonth=ref(false),fixedMonth=ref(null),importError=ref('')
 const scope=ref('外网'),month=ref(null),busy=ref(false),visible=ref(false),file=ref(null),sheet=ref('')
-const rows=ref([]),page=ref(1),size=ref(50),total=ref(0)
+const rows=ref([]),page=ref(1),size=ref(20),total=ref(0)
 async function load(p=1,s=size.value) {
   busy.value=true
   try {

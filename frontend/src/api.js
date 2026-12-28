@@ -17,3 +17,5 @@ export const previewScans=data=>http.post('/scan-records/dedup',data,{timeout:18
 export const confirmScans=data=>http.post('/scan-records/dedup/confirm',data,{timeout:180000})
 export const downloadScans=data=>http.post('/scan-records/dedup/export',data,{timeout:180000,responseType:'blob'})
 export const exportScanHistory=params=>http.get('/scan-records/history/export',{params,responseType:'blob',timeout:180000})
+export const editScanRecord=(id,data)=>http.put('/scan-records/item/'+id,data)
+export const removeScanRecord=(id,revision)=>http.delete('/scan-records/item/'+id,{params:{revision}})

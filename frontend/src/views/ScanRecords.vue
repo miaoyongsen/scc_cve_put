@@ -15,17 +15,18 @@
         :formatted-value="filters.month" :disabled="busy || deleting" @update:formatted-value="v=>filterBy('month',v)" />
       <n-select style="width:145px" clearable placeholder="全部类型" :value="filters.scan_type"
         :options="types" :disabled="busy || deleting" @update:value="v=>filterBy('scan_type',v)" />
-      <n-select style="width:155px" clearable placeholder="全部来源" :value="filters.source"
-        :options="sources" :disabled="busy || deleting" @update:value="v=>filterBy('source',v)" />
+      <n-input v-model:value="keyword" clearable placeholder="输入任意字符串搜索" style="width:260px"
+        :disabled="busy || deleting" @keyup.enter="search" @clear="filterBy('q','')" />
+      <n-button type="primary" :disabled="busy || deleting" @click="search">查询</n-button>
       <n-button :disabled="busy || deleting" @click="resetFilters">重置</n-button>
     </n-space>
     <div class="pager">
-      <span>共 {{ total }} 条，第 {{ page }} / {{ Math.max(1, Math.ceil(total / pageSize)) }} 页 · 点击日期查看详情，批量删除仅限普通导入</span>
+      <span>共 {{ total }} 条，第 {{ page }} / {{ Math.max(1, Math.ceil(total / pageSize)) }} 页 · 点击 ID 查看详情，批量删除仅限普通导入</span>
       <n-pagination :page="page" :page-size="pageSize" :item-count="total" :disabled="busy || deleting"
         :page-sizes="[20, 50, 100, 200, 500]" show-size-picker show-quick-jumper
         @update:page="load" @update:page-size="size => load(1, size)" />
     </div>
-    <n-data-table ref="table" virtual-scroll :max-height="560" allow-checking-not-loaded :columns="columns" :data="rows" :loading="busy || deleting" :row-key="row=>row.id"
+    <n-data-table ref="table" @unstable-column-resize="resizeColumn" virtual-scroll :max-height="560" allow-checking-not-loaded :columns="columns" :data="rows" :loading="busy || deleting" :row-key="row=>row.id"
       :checked-row-keys="selected" @update:checked-row-keys="updateSelection"
       :scroll-x="columns.reduce((sum,col)=>sum+col.width,0)" :single-line="false" />
   </n-card>
@@ -34,6 +35,23 @@
   </n-modal>
   <n-modal v-model:show="historyOpen" preset="card" title="历史漏扫记录" style="width:min(1500px,96vw)">
     <ScanHistory @changed="resetFilters" />
+  </n-modal>
+  <n-modal v-model:show="editing" preset="card" :title="'编辑漏扫记录 #'+current?.ID"
+    style="width:min(820px,94vw)" :mask-closable="!saving" :closable="!saving" :close-on-esc="!saving">
+    <div class="edit-fields">
+      <label v-for="key in Object.keys(draft)" :key="key" :class="{wide:longFields.includes(key)}">
+        {{ key }}
+        <n-date-picker v-if="key==='Scan Date'" type="month" value-format="yyyy-MM" v-model:formatted-value="draft[key]" />
+        <n-select v-else-if="key==='漏扫类型'" v-model:value="draft[key]" :options="types" :disabled="autoScope"/>
+        <n-input v-else v-model:value="draft[key]" :type="longFields.includes(key)?'textarea':'text'"
+          :autosize="{minRows:2,maxRows:5}" :placeholder="key==='Port'?'单个端口，0 视为空白':'可留空'" />
+      </label>
+    </div>
+    <n-text v-if="autoScope" depth="3">历史导入记录保存时按 Affected Hosts 自动重判内外网。</n-text>
+    <n-space justify="end" style="margin-top:16px">
+      <n-button :disabled="saving" @click="editing=false">取消</n-button>
+      <n-button type="primary" :loading="saving" @click="saveEdit">保存</n-button>
+    </n-space>
   </n-modal>
   <n-modal v-model:show="detailOpen" preset="card" title="原始漏扫详情" style="width:min(860px,94vw)">
     <div style="max-height:68vh;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap">
@@ -74,20 +92,20 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { h, computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import ScanDedup from './ScanDedup.vue'
 import ScanHistory from './ScanHistory.vue'
 import { scanColumns, saveScanFile } from './scanColumns'
 import { NAlert, NSelect, NButton, NCard, NDataTable, NDatePicker, NRadioButton, NRadioGroup, NInput, NModal, NPagination, NSpace, NText, useMessage } from 'naive-ui'
-import { scanRecords, importScanRecords, exportScanRecords, deleteScanRecords } from '../api'
+import { editScanRecord, removeScanRecord, scanRecords, importScanRecords, exportScanRecords, deleteScanRecords } from '../api'
 
 const message = useMessage()
 const historyOpen = ref(useRoute().query.history === '1')
 const resultsOpen = ref(false), initialResult = ref(null), scope = ref(null)
 function openResults() {
   initialResult.value = null
-  const latest = rows.value.find(row=>row['数据来源']==='普通导入')?.details
+  const latest = rows.value.find(row=>!row.archived)?.details
   if (!scope.value && latest) scope.value = {month:latest['漏扫月份'], scan_type:latest['漏扫类型']}
   resultsOpen.value = true
 }
@@ -96,7 +114,8 @@ const isCsv = computed(()=>file.value?.name.toLowerCase().endsWith('.csv'))
 const selected = ref([]), deleting = ref(false), severity = ref('')
 
 const types = ['内网','外网'].map(value=>({label:value,value}))
-const sources = ['普通导入','历史导入','确认下发'].map(value=>({label:value,value}))
+const keyword = ref('')
+function search() { filterBy('q',keyword.value || '') }
 const filters = ref({})
 function filterBy(key,value) {
   filters.value[key] = value
@@ -104,6 +123,7 @@ function filterBy(key,value) {
   return load(1)
 }
 function resetFilters() {
+  keyword.value = ''
   filters.value = {}
   selected.value = []
   return load(1)
@@ -135,20 +155,67 @@ async function removeSelected() {
 }
 
 const table = ref(null)
-const page = ref(1), pageSize = ref(500), total = ref(0), rows = ref([]), columns = ref([])
+const page = ref(1), pageSize = ref(20), total = ref(0), rows = ref([]), columns = ref([])
 const busy = ref(false), exporting = ref(false), visible = ref(false), saving = ref(false)
 const month = ref(null), scanType = ref(null)
 const file = ref(null), sheet = ref(''), error = ref('')
 
+const current=ref(null), editing=ref(false), draft=ref({}), headers=ref([])
+const autoScope=computed(()=>current.value?.archived && current.value?.details['来源']!=='确认下发')
+const longFields=['Finding Name','Raw Scan Result','Advice']
+const widths = {}
+function resizeColumn(_, width, column) {
+  widths[column.key] = width
+  column.width = width
+}
+function startEdit(row) {
+  current.value=row
+  draft.value=Object.fromEntries(headers.value.filter(k=>k!=='ID').map(k=>[k,row[k]??'']))
+  editing.value=true
+}
+async function saveEdit() {
+  saving.value=true
+  try {
+    const {漏扫类型:scan_type,...fields}=draft.value
+    await editScanRecord(current.value.ID,{fields,scan_type,revision:current.value.revision})
+    editing.value=false
+    selected.value=[]
+    message.success('记录已更新')
+    await load(page.value)
+  } catch(e) {
+    const detail=e.response?.data?.detail
+    message.error(typeof detail==='string'?detail:'保存失败，请检查输入')
+  } finally { saving.value=false }
+}
+async function removeOne(row) {
+  const warning=row.archived?'删除这条历史记录会影响后续去重。':''
+  if(!window.confirm('确认删除 ID '+row.ID+'（'+row['Scan Date']+' · '+row['Affected Hosts']+'）？'+warning+'此操作无法撤销。')) return
+  deleting.value=true
+  try {
+    await removeScanRecord(row.ID,row.revision)
+    selected.value=selected.value.filter(id=>id!==row.id)
+    message.success('已删除记录 #'+row.ID)
+    await load(page.value)
+  } catch(e) { message.error(e.response?.data?.detail||'删除失败，请刷新列表') }
+  finally { deleting.value=false }
+}
+function actions(row) {
+  const button=(label,type,action)=>h(NButton,{text:true,type,disabled:busy.value||deleting.value,onClick:()=>action(row)}, {default:()=>label})
+  return h(NSpace,{wrap:false},{default:()=>[button('编辑','primary',startEdit),button('删除','error',removeOne)]})
+}
 async function load(target, size = pageSize.value) {
   busy.value = true
   try {
     const data = await scanRecords(target, size, filters.value)
+    if(target>1 && !data.items.length) return await load(Math.max(1,Math.ceil(data.total/size)),size)
+    headers.value=data.headers
     columns.value = scanColumns(data.headers, row => {
       details.value = row.details
       detailOpen.value = true
     })
-    columns.value.unshift({ type: 'selection', fixed: 'left', width: 44, disabled: row=>row['数据来源']!=='普通导入' })
+    for(const col of columns.value) col.width=widths[col.key] || col.width
+    columns.value.splice(1,0,{type:'selection',fixed:'left',width:44,disabled:row=>row.archived})
+    columns.value.push({key:'actions',title:'操作',fixed:'right',width:120,render:actions})
     rows.value = data.items
     total.value = data.total
     pageSize.value = size
@@ -212,6 +279,9 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.edit-fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;max-height:62vh;overflow:auto;padding:4px}
+.edit-fields label {display:grid;gap:4px}
+.edit-fields .wide {grid-column:1/-1}
 .batch { display:flex; gap:18px; flex-wrap:wrap }
 .batch > div { display:grid; gap:6px }
 .pager { display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; flex-wrap:wrap; gap:10px }

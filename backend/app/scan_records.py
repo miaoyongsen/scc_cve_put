@@ -17,13 +17,13 @@ from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, Field
 from sqlalchemy import JSON, Integer, delete, func, insert, select
-from sqlalchemy import String, case, literal, text, union_all
+from sqlalchemy import String, UniqueConstraint, literal, text, union_all, or_
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .scan_dates import scan_date
 from .scan_csv import csv_field, csv_rows
-from .scan_dedup import (HISTORY, PORT_SEPARATOR, analyze, history_scope, identifiers,
+from .scan_dedup import (ALIASES, HISTORY, PORT_SEPARATOR, analyze, history_scope, identifiers,
                          normalize_port, report_fields, split_ports, target)
 from .core import Base, auth, engine
 from .tabular_import import MAX_BYTES, normalize_header
@@ -236,24 +236,36 @@ def bulk_delete(selection: ScanSelection):
     return {"deleted": len(ids)}
 
 
+def scan_search(model, keyword):
+    # Match decoded JSON values, including non-ASCII text and literal % and _.
+    values = func.json_each(model.fields).table_valued("value")
+    return select(1).select_from(values).where(
+        func.instr(func.lower(values.c.value), func.lower(keyword)) > 0
+    ).correlate(model).exists()
+
+
 @router.get("")
 def list_records(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=500),
-                 month: str = "", scan_type: Literal["", "内网", "外网"] = "",
-                 source: Literal["", "普通导入", "历史导入", "确认下发"] = ""):
-    # Sort small keys across both stores before fetching the page's large plugin outputs.
-    raw = select(ScanRecord.id.label("rid"), ScanRecord.fields["漏扫月份"].as_string().label("month"),
-                 ScanRecord.fields["漏扫类型"].as_string().label("scope"), literal("普通导入").label("origin"),
-                 literal(0).label("archived"))
-    archive = select(ScanHistory.id, ScanHistory.month, ScanHistory.scope,
-                     case((ScanHistory.fields["来源"].as_string() == "确认下发", "确认下发"), else_="历史导入"),
-                     literal(1))
-    combined = union_all(raw, archive).subquery()
-    c = combined.c
-    filters = [column == value for column, value in
-               ((c.month, month), (c.scope, scan_type), (c.origin, source)) if value]
-    query = select(combined).where(*filters).order_by(c.month.desc(), c.archived, c.rid.desc())
+                 month: str = "", scan_type: Literal["", "内网", "外网"] = "", q: str = ""):
+    filters = []
+    for archived, model in enumerate((ScanRecord, ScanHistory)):
+        date = ScanHistory.month if archived else ScanRecord.fields["漏扫月份"].as_string()
+        scope = ScanHistory.scope if archived else ScanRecord.fields["漏扫类型"].as_string()
+        part = select(ScanIndex.id.label("uid"), model.id.label("rid"), date.label("month"),
+                      scope.label("scope"), literal(archived).label("archived")).join_from(
+            model, ScanIndex, (ScanIndex.archived == archived) & (ScanIndex.rid == model.id))
+        if month:
+            part = part.where(date == month)
+        if scan_type:
+            part = part.where(scope == scan_type)
+        if q:
+            part = part.where(or_(func.instr(ScanIndex.id, q) > 0, func.instr(scope, q) > 0,
+                                  func.instr(date, q) > 0, scan_search(model, q)))
+        filters.append(part)
+    combined = union_all(*filters).subquery()
+    query = select(combined).order_by(combined.c.month.desc(), combined.c.uid.desc())
     with Session(engine) as db:
-        total = db.scalar(select(func.count()).select_from(combined).where(*filters))
+        total = db.scalar(select(func.count()).select_from(combined))
         keys = db.execute(query.offset((page - 1) * page_size).limit(page_size)).all()
         records = {}
         for archived, model in enumerate((ScanRecord, ScanHistory)):
@@ -266,10 +278,11 @@ def list_records(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le
             fields = records.get((k.archived, k.rid))
             if fields is None:
                 continue
-            meta = {"Scan Date": k.month, "漏扫类型": k.scope, "数据来源": k.origin}
+            meta = {"ID": k.uid, "Scan Date": k.month, "漏扫类型": k.scope}
             items.append({**report_fields(fields), **meta, "id": f"history-{k.rid}" if k.archived else k.rid,
-                          "details": {"#": k.rid, **fields, **meta, "漏扫月份": k.month}})
-        return {"headers": ("Scan Date", "漏扫类型", "数据来源", *HISTORY[1:]), "total": total, "items": items}
+                          "archived": bool(k.archived), "revision": digest([fields, k.scope]),
+                          "details": {"ID": k.uid, **{h: v for h, v in fields.items() if not h.startswith("_")}, **meta}})
+        return {"headers": ("ID", "Scan Date", "漏扫类型", *HISTORY[1:]), "total": total, "items": items}
 
 
 def add_sheet(book, title, headers):
@@ -326,8 +339,11 @@ def export_table(rows, fmt, history=False):
 @router.get("/export")
 def export_records(fmt: Literal["xlsx", "csv"] = "xlsx"):
     with Session(engine) as db:
-        query = select(ScanRecord).order_by(ScanRecord.id.desc()).execution_options(yield_per=200)
-        return export_table(({"#": r.id, **r.fields, "Scan Date": r.fields["漏扫月份"]} for r in db.scalars(query)), fmt)
+        query = select(ScanIndex.id, ScanRecord.fields).join_from(ScanRecord, ScanIndex,
+            (ScanIndex.archived == 0) & (ScanIndex.rid == ScanRecord.id)).order_by(
+            ScanRecord.fields["漏扫月份"].as_string().desc(), ScanIndex.id.desc()).execution_options(yield_per=200)
+        return export_table(({"#": uid, **fields, "Scan Date": fields["漏扫月份"]}
+                             for uid, fields in db.execute(query)), fmt)
 
 
 class ScanHistory(Base):
@@ -446,6 +462,91 @@ migrate_zero_ports()
 migrate_import_scopes()
 
 
+class ScanIndex(Base):
+    """Stable public IDs shared by raw and historical findings."""
+    __tablename__ = "scan_index"
+    __table_args__ = (UniqueConstraint("archived", "rid"), {"sqlite_autoincrement": True})
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    archived: Mapped[int] = mapped_column(Integer)
+    rid: Mapped[int] = mapped_column(Integer)
+
+
+def init_scan_index():
+    with engine.begin() as conn:
+        conn.execute(text("BEGIN IMMEDIATE"))
+        ScanIndex.__table__.create(conn, checkfirst=True)
+        for archived, table in enumerate(("scan_records", "scan_history")):
+            conn.execute(text(f"""CREATE TRIGGER IF NOT EXISTS {table}_assign_id AFTER INSERT ON {table}
+                BEGIN INSERT INTO scan_index (archived, rid) VALUES ({archived}, NEW.id); END"""))
+            conn.execute(text(f"""CREATE TRIGGER IF NOT EXISTS {table}_release_id AFTER DELETE ON {table}
+                BEGIN DELETE FROM scan_index WHERE archived={archived} AND rid=OLD.id; END"""))
+            conn.execute(text(f"""INSERT INTO scan_index (archived, rid)
+                SELECT {archived}, id FROM {table} AS s WHERE NOT EXISTS
+                (SELECT 1 FROM scan_index WHERE archived={archived} AND rid=s.id) ORDER BY id"""))
+
+
+init_scan_index()
+
+
+def locked_finding(db, uid, revision):
+    db.execute(text("BEGIN IMMEDIATE"))
+    link = db.get(ScanIndex, uid)
+    if not link:
+        raise HTTPException(404, "记录已删除，请刷新列表")
+    row = db.get(ScanHistory if link.archived else ScanRecord, link.rid)
+    scope = row.scope if link.archived else row.fields["漏扫类型"]
+    if revision != digest([row.fields, scope]):
+        raise HTTPException(409, "记录已被修改，请刷新后重试")
+    return row
+
+
+class ScanEdit(BaseModel):
+    revision: str
+    fields: dict[str, str]
+    scan_type: Literal["内网", "外网"]
+
+
+@router.put("/item/{uid}")
+def edit_finding(uid: int, edit: ScanEdit):
+    if set(edit.fields) != set(HISTORY):
+        raise HTTPException(422, "请提交完整的漏扫记录")
+    fields = dict(edit.fields)
+    try:
+        fields["Scan Date"] = scan_date(fields["Scan Date"])
+        ports = split_ports(fields["Port"])
+    except ValueError as exc:
+        raise HTTPException(422, f"请检查年月或端口「{exc}」") from exc
+    if len(ports) != 1:
+        raise HTTPException(422, "单条记录只能填写一个端口")
+    fields["Port"] = ports[0]
+    fields["Affected Hosts"] = fields["Affected Hosts"].strip()
+    if not target(fields) or not identifiers(fields):
+        raise HTTPException(422, "请填写有效的主机及 CVE 或漏洞名称")
+    with Session(engine) as db, db.begin():
+        row = locked_finding(db, uid, edit.revision)
+        month = fields["Scan Date"]
+        if isinstance(row, ScanHistory):
+            scope = edit.scan_type if row.fields.get("来源") == "确认下发" else history_scope(fields["Affected Hosts"])
+            updated = {**row.fields, **fields}
+            if any(fields[h] != row.fields.get(h) for h in ("Finding Name", "CVE")):
+                updated.pop("_names", None)
+            fingerprint = history_fingerprint(scope, month, updated)
+            if db.scalar(select(ScanHistory.id).where(ScanHistory.fingerprint == fingerprint, ScanHistory.id != row.id)):
+                raise HTTPException(409, "该月份已存在相同的历史漏洞")
+            row.scope, row.month, row.fields, row.fingerprint = scope, month, updated, fingerprint
+        else:
+            row.fields = {**row.fields, **{ALIASES.get(k, k): v for k, v in fields.items()},
+                          "漏扫月份": month, "漏扫类型": edit.scan_type}
+    return {"id": uid}
+
+
+@router.delete("/item/{uid}")
+def remove_finding(uid: int, revision: str):
+    with Session(engine) as db, db.begin():
+        db.delete(locked_finding(db, uid, revision))
+    return {"deleted": 1}
+
+
 def save_history(db, scope, rows, origin):
     values = []
     for row in rows:
@@ -496,9 +597,10 @@ def history_list(scan_type: Literal["内网", "外网"], month: str = "",
         filters.append(ScanHistory.month == month)
     with Session(engine) as db:
         total = db.scalar(select(func.count()).select_from(ScanHistory).where(*filters))
-        query = select(ScanHistory.fields).where(*filters).order_by(
+        query = select(ScanIndex.id, ScanHistory.fields).join_from(ScanHistory, ScanIndex,
+            (ScanIndex.archived == 1) & (ScanIndex.rid == ScanHistory.id)).where(*filters).order_by(
             ScanHistory.month.desc(), ScanHistory.id.desc()).offset((page-1)*page_size).limit(page_size)
-        return {"total": total, "headers": HISTORY, "items": [{**r, "Scan Date": r["Scan Date"][:7]} for r in db.scalars(query)]}
+        return {"total": total, "headers": ("ID", *HISTORY), "items": [{**r, "ID": uid, "Scan Date": r["Scan Date"][:7]} for uid, r in db.execute(query)]}
 
 
 class ScanOptions(BaseModel):
@@ -512,10 +614,12 @@ class ScanOptions(BaseModel):
 
 def preview(db, opts):
     fields = ScanRecord.fields
-    query = select(ScanRecord).where(fields["漏扫月份"].as_string() == opts.month,
+    query = select(ScanIndex.id, fields).join_from(ScanRecord, ScanIndex,
+        (ScanIndex.archived == 0) & (ScanIndex.rid == ScanRecord.id)).where(
+                                     fields["漏扫月份"].as_string() == opts.month,
                                      fields["漏扫类型"].as_string() == opts.scan_type).order_by(ScanRecord.id)
     level = opts.severity.strip().casefold()
-    records = ((r.id, r.fields) for r in db.scalars(query.execution_options(yield_per=200))
+    records = ((r.id, r.fields) for r in db.execute(query.execution_options(yield_per=200))
                if not level or r.fields.get("Severity", "").strip().casefold() == level)
     previous = []
     if opts.history:

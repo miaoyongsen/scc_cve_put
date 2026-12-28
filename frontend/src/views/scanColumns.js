@@ -3,11 +3,11 @@ import { NButton } from 'naive-ui'
 
 export function scanColumns(headers, showDetails) {
   return headers.map(key => ({
-    title: key, key,
-    width: ['Finding Name','Raw Scan Result','Advice','Affected Hosts'].includes(key) ? 300 :
+    title: key, key, resizable:true, minWidth:60,
+    width: key === 'ID' ? 90 : key === '漏扫类型' ? 110 : ['Finding Name','Raw Scan Result','Advice','Affected Hosts'].includes(key) ? 300 :
       ['Port','Severity'].includes(key) ? 100 : key === 'Scan Date' ? 135 : 175,
-    fixed: key === 'Scan Date' ? 'left' : undefined,
-    ...(key === 'Scan Date' ? {
+    fixed: key === 'ID' ? 'left' : undefined,
+    ...(key === 'ID' ? {
       render: row => h(NButton, { text:true, type:'primary', onClick:()=>showDetails(row) },
         { default:()=>row[key] || '详情' })
     } : {
