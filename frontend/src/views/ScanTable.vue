@@ -17,7 +17,7 @@ const emit = defineEmits(['change','details'])
 const columns = computed(() => {
   if (props.history) return scanColumns(props.headers, row=>emit('details',row))
   const keys = ['编号','原因','产品','修复版本']
-  keys.push('Affected Hosts','Port','Severity','CVE','Finding Name','Owner','Region','来源编号','Raw Scan Result','Advice')
+  keys.push('Affected Hosts','Port','Severity','CVE','Finding Name','Owner','Region','通知日','Fix','Fix Date','来源编号','Raw Scan Result','Advice')
   return keys.map(key => ({
     title:key, key, width:['Port','编号','Severity'].includes(key) ? 95 :
       ['原因','Finding Name','Raw Scan Result','Advice','Affected Hosts'].includes(key) ? 290 : 165,

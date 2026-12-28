@@ -4,7 +4,7 @@ import re
 from collections import defaultdict
 
 HISTORY = ("Scan Date", "Severity", "CVE", "Finding Name", "Raw Scan Result",
-           "Advice", "Affected Hosts", "Port", "Region", "Owner")
+           "Advice", "Affected Hosts", "Port", "Region", "Owner", "通知日", "Fix", "Fix Date")
 ALIASES = {"Raw Scan Result": "Plugin Output", "Advice": "Recommendation", "Port": "Affected Ports"}
 CVE = re.compile(r"\bCVE-\d{4}-\d{4,}\b", re.I)
 VERSION = re.compile(r"^\s*(Installed|Fixed) version\s*:\s*(\d{1,8}(?:\.\d{1,8}){1,5})\s*$", re.I | re.M)
@@ -120,6 +120,9 @@ def analyze(records, history, merge):
         row = {k: v.strip() for k, v in report_fields(raw).items()}
         row.update({"编号": str(rid), "原因": "",
                     "产品": "", "修复版本": "", "来源编号": str(rid)})
+        if raw.get("_fix_history"):
+            row["_fix_history"] = raw["_fix_history"]
+            row["_fix_auto"] = raw.get("_fix_auto", False)
         key, codes = target(row), identifiers(row)
         hits = [c for c in codes if (key, c) in known]
         if hits:

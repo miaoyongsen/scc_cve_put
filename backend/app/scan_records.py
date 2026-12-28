@@ -1,5 +1,5 @@
 """Excel scan findings, independent of the managed vulnerability register."""
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import csv
 import hashlib
 import json
@@ -32,9 +32,11 @@ router = APIRouter(prefix="/api/v1/scan-records", dependencies=[Depends(auth)])
 HEADERS = ("#", "Category", "Severity", "Status", "CVE", "Finding Name",
            "Historical Appearance", "First Discovery", "Days Outstanding",
            "Description", "Recommendation", "Affected Hosts", "Affected Ports",
-           "Plugin Output", "Source", "Owner", "Team", "Scan Date", "Region")
+           "Plugin Output", "Source", "Owner", "Team", "Scan Date", "Region", "通知日", "Fix", "Fix Date")
+FIX_LABELS = {"备注": "Fix", "通知日期": "通知日"}
 DISPLAY_HEADERS = ("漏扫月份", "漏扫类型") + HEADERS
 LABELS = {normalize_header(h): h for h in HEADERS[1:]}
+LABELS.update(FIX_LABELS)
 LABELS.update({"rawscanresult": "Plugin Output", "advice": "Recommendation", "port": "Affected Ports"})
 LABELS.update({"recommendations": "Recommendation",
                "historicalappearances": HEADERS[6], "historicalappearancecount": HEADERS[6]})
@@ -282,6 +284,7 @@ def list_records(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le
                 continue
             meta = {"ID": k.uid, "Scan Date": k.month, "漏扫类型": k.scope}
             items.append({**report_fields(fields), **meta, "id": f"history-{k.rid}" if k.archived else k.rid,
+                          "fix_history": fields.get("_fix_history", []),
                           "archived": bool(k.archived), "revision": digest([fields, k.scope]),
                           "details": {"ID": k.uid, **{h: v for h, v in fields.items() if not h.startswith("_") and h != "Team"}, "Region": region_value(fields), **meta}})
         return {"headers": ("ID", "Scan Date", "漏扫类型", *HISTORY[1:]), "total": total, "items": items}
@@ -366,6 +369,7 @@ def digest(value):
 
 def parse_history(rows, _, year="", fixed_month="", month_year=False):
     labels = {normalize_header(h): h for h in HISTORY}
+    labels.update(FIX_LABELS)
     labels["team"] = "Team"
     columns, result = {}, []
     for n, row in enumerate(rows, 1):
@@ -530,6 +534,33 @@ def delete_findings(selection: FindingSelection):
     return {"deleted": len(rows)}
 
 
+def update_fix(fields, value):
+    if value == fields.get("Fix", ""):
+        return fields
+    stamp = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
+    history = [{"time": stamp, "content": value}, *fields.get("_fix_history", [])][:3]
+    updated = {**fields, "Fix": value, "_fix_history": history}
+    if not fields.get("Fix Date", "").strip() or fields.get("_fix_auto"):
+        updated.update({"Fix Date": stamp, "_fix_auto": True})
+    return updated
+
+
+class FixEdit(BaseModel):
+    revision: str
+    content: str
+
+
+@router.patch("/item/{uid}/fix")
+def edit_fix(uid: int, edit: FixEdit):
+    with Session(engine) as db, db.begin():
+        row = locked_finding(db, uid, edit.revision)
+        row.fields = update_fix(row.fields, edit.content)
+        scope = row.scope if isinstance(row, ScanHistory) else row.fields["漏扫类型"]
+        return {"Fix": edit.content, "Fix Date": row.fields.get("Fix Date", ""),
+                "fix_history": row.fields.get("_fix_history", []),
+                "revision": digest([row.fields, scope])}
+
+
 class ScanEdit(BaseModel):
     revision: str
     fields: dict[str, str]
@@ -538,7 +569,8 @@ class ScanEdit(BaseModel):
 
 @router.put("/item/{uid}")
 def edit_finding(uid: int, edit: ScanEdit):
-    if set(edit.fields) != set(HISTORY):
+    optional = {"通知日", "Fix", "Fix Date"}
+    if not (set(HISTORY) - optional <= set(edit.fields) <= set(HISTORY)):
         raise HTTPException(422, "请提交完整的漏扫记录")
     fields = dict(edit.fields)
     try:
@@ -554,6 +586,9 @@ def edit_finding(uid: int, edit: ScanEdit):
         raise HTTPException(422, "请填写有效的主机及 CVE 或漏洞名称")
     with Session(engine) as db, db.begin():
         row = locked_finding(db, uid, edit.revision)
+        fields.pop("Fix Date", None)  # Imported dates and automatic timestamps are read-only.
+        if "Fix" in fields:
+            row.fields = update_fix(row.fields, fields.pop("Fix"))
         month = fields["Scan Date"]
         if isinstance(row, ScanHistory):
             scope = edit.scan_type if row.fields.get("来源") == "确认下发" else history_scope(fields["Affected Hosts"])
@@ -581,6 +616,9 @@ def save_history(db, scope, rows, origin):
     values = []
     for row in rows:
         fields = {h: row[h] for h in HISTORY}
+        if row.get("_fix_history"):
+            fields["_fix_history"] = row["_fix_history"]
+            fields["_fix_auto"] = row.get("_fix_auto", False)
         if row.get("_names"):
             fields["_names"] = row["_names"]
         month = fields["Scan Date"] = fields["Scan Date"][:7]
@@ -630,7 +668,10 @@ def history_list(scan_type: Literal["内网", "外网"], month: str = "",
         query = select(ScanIndex.id, ScanHistory.fields).join_from(ScanHistory, ScanIndex,
             (ScanIndex.archived == 1) & (ScanIndex.rid == ScanHistory.id)).where(*filters).order_by(
             ScanHistory.month.desc(), ScanHistory.id.desc()).offset((page-1)*page_size).limit(page_size)
-        return {"total": total, "headers": ("ID", *HISTORY), "items": [{**r, "ID": uid, "Scan Date": r["Scan Date"][:7]} for uid, r in db.execute(query)]}
+        items = [{**{key: value for key, value in r.items() if not key.startswith("_fix_")},
+                  "fix_history": r.get("_fix_history", []), "ID": uid, "Scan Date": r["Scan Date"][:7]}
+                 for uid, r in db.execute(query)]
+        return {"total": total, "headers": ("ID", *HISTORY), "items": items}
 
 
 class ScanOptions(BaseModel):

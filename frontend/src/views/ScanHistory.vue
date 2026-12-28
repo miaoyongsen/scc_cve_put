@@ -40,6 +40,9 @@
   </n-modal>
   <n-modal v-model:show="showDetail" preset="card" title="历史漏扫详情" style="width:min(800px,94vw)">
     <div style="max-height:65vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere">
+      <b>最近 3 次备注修改（北京时间）</b>
+      <p v-if="!detail.fix_history?.length">暂无修改记录</p>
+      <p v-for="(entry,index) in detail.fix_history" :key="index" style="white-space:pre-wrap">{{ entry.time }}　{{ entry.content || '（已清空）' }}</p>
       <p v-for="key in headers" :key="key"><b>{{ key }}</b>　{{ detail[key] || '—' }}</p>
     </div>
   </n-modal>

@@ -40,9 +40,10 @@
     style="width:min(820px,94vw)" :mask-closable="!saving" :closable="!saving" :close-on-esc="!saving">
     <div class="edit-fields">
       <label v-for="key in Object.keys(draft)" :key="key" :class="{wide:longFields.includes(key)}">
-        {{ key }}
+        {{ key === 'Fix' ? '备注（Fix）' : key }}
         <n-date-picker v-if="key==='Scan Date'" type="month" value-format="yyyy-MM" v-model:formatted-value="draft[key]" />
         <n-select v-else-if="key==='漏扫类型'" v-model:value="draft[key]" :options="types" :disabled="autoScope"/>
+        <n-input v-else-if="key==='Fix Date'" :value="draft[key]" readonly placeholder="随备注修改自动更新" />
         <n-input v-else v-model:value="draft[key]" :type="longFields.includes(key)?'textarea':'text'"
           :autosize="{minRows:2,maxRows:5}" :placeholder="key==='Port'?'单个端口，0 视为空白':'可留空'" />
       </label>
@@ -55,7 +56,12 @@
   </n-modal>
   <n-modal v-model:show="detailOpen" preset="card" title="原始漏扫详情" style="width:min(860px,94vw)">
     <div style="max-height:68vh;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap">
-      <p v-for="(value,key) in details" :key="key"><b>{{ key }}</b>　{{ value || '—' }}</p>
+      <section class="fix-history">
+        <b>最近 3 次备注修改（北京时间）</b>
+        <p v-if="!fixHistory.length">暂无修改记录</p>
+        <p v-for="(entry,index) in fixHistory" :key="index"><time>{{ entry.time }}</time>　{{ entry.content || '（已清空）' }}</p>
+      </section>
+      <p v-for="(value,key) in details" :key="key"><b>{{ key === 'Fix' ? '备注（Fix）' : key }}</b>　{{ value || '—' }}</p>
     </div>
   </n-modal>
   <n-modal v-model:show="visible" preset="card" title="导入漏扫记录" style="width:min(460px,94vw)"
@@ -98,7 +104,7 @@ import ScanDedup from './ScanDedup.vue'
 import ScanHistory from './ScanHistory.vue'
 import { scanColumns, saveScanFile } from './scanColumns'
 import { NAlert, NSelect, NButton, NCard, NDataTable, NDatePicker, NRadioButton, NRadioGroup, NInput, NModal, NPagination, NSpace, NText, useMessage } from 'naive-ui'
-import { editScanRecord, removeScanRecord, scanRecords, importScanRecords, exportScanRecords, deleteScanFindings } from '../api'
+import { editScanFix, editScanRecord, removeScanRecord, scanRecords, importScanRecords, exportScanRecords, deleteScanFindings } from '../api'
 
 const message = useMessage()
 const historyOpen = ref(useRoute().query.history === '1')
@@ -168,11 +174,55 @@ const file = ref(null), sheet = ref(''), error = ref('')
 
 const current=ref(null), editing=ref(false), draft=ref({}), headers=ref([])
 const autoScope=computed(()=>current.value?.archived && current.value?.details['来源']!=='确认下发')
-const longFields=['Finding Name','Raw Scan Result','Advice']
+const longFields=['Finding Name','Raw Scan Result','Advice','Fix']
 const widths = {}
 function resizeColumn(_, width, column) {
   widths[column.key] = width
   column.width = width
+}
+const fixHistory = ref([]), fixId = ref(null), fixText = ref(''), fixSaving = ref(false)
+async function saveFix(row) {
+  if (fixSaving.value) return
+  if (fixText.value === (row.Fix || '')) {
+    fixId.value = null
+    return
+  }
+  fixSaving.value = true
+  try {
+    const result = await editScanFix(row.ID, {revision:row.revision, content:fixText.value})
+    Object.assign(row, result)
+    Object.assign(row.details, {Fix:result.Fix, 'Fix Date':result['Fix Date']})
+    const item = selected.value.find(item => item.uid === row.ID)
+    if (item) item.revision = result.revision
+    fixId.value = null
+    message.success('备注已保存')
+  } catch (error) {
+    message.error(error.response?.data?.detail || '备注保存失败，请重试')
+  } finally {
+    fixSaving.value = false
+  }
+}
+function renderFix(row) {
+  if (fixId.value !== row.ID) {
+    return h('button', {class:'fix-link', type:'button', title:row.Fix || '添加备注',
+      disabled:fixSaving.value || deleting.value, onClick:()=>{
+        fixId.value = row.ID
+        fixText.value = row.Fix || ''
+      }}, row.Fix || '＋ 添加备注')
+  }
+  return h('div', {class:'fix-editor'}, [
+    h(NInput, {value:fixText.value, type:'textarea', rows:1, size:'small', autofocus:true,
+      disabled:fixSaving.value, placeholder:'输入备注', 'onUpdate:value':v=>fixText.value=v,
+      onKeydown:e=>{
+        if (e.key === 'Escape') fixId.value = null
+        if (e.key === 'Enter' && !e.isComposing && !e.shiftKey) {
+          e.preventDefault()
+          saveFix(row)
+        }
+      }}),
+    h(NButton, {size:'tiny',type:'primary',loading:fixSaving.value,onClick:()=>saveFix(row)}, {default:()=>'保存'}),
+    h(NButton, {size:'tiny',disabled:fixSaving.value,onClick:()=>fixId.value=null}, {default:()=>'取消'})
+  ])
 }
 function startEdit(row) {
   current.value=row
@@ -216,10 +266,18 @@ async function load(target, size = pageSize.value) {
     if(target>1 && !data.items.length) return await load(Math.max(1,Math.ceil(data.total/size)),size)
     headers.value=data.headers
     columns.value = scanColumns(data.headers, row => {
+      fixHistory.value = row.fix_history || []
       details.value = row.details
       detailOpen.value = true
     })
-    for(const col of columns.value) col.width=widths[col.key] || col.width
+    fixId.value = null
+    for (const col of columns.value) {
+      if (col.key === 'Fix') Object.assign(col, {
+        title:'备注（Fix）', width:320, minWidth:220, ellipsis:false, render:renderFix
+      })
+      if (col.key === 'Fix Date') col.width = 190
+      col.width = widths[col.key] || col.width
+    }
     columns.value.unshift({type:'selection',fixed:'left',width:44})
     columns.value.push({key:'actions',title:'操作',fixed:'right',width:120,render:actions})
     rows.value = data.items
@@ -285,6 +343,16 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.scan-grid :deep(.fix-link) {
+  display:block; width:100%; text-align:left; white-space:nowrap; text-overflow:ellipsis;
+  overflow:hidden; cursor:pointer; color:var(--n-primary-color, #18a058);
+  background:none; border:0; padding:0; font:inherit;
+}
+.scan-grid :deep(.fix-editor) { display:flex; align-items:center; gap:6px }
+.scan-grid :deep(.fix-editor .n-input) { min-width:0; flex:1 }
+.fix-history { padding:12px; background:rgba(24,160,88,.06); border-radius:6px }
+.fix-history time { font-variant-numeric:tabular-nums }
+
 .scan-grid :deep(.n-data-table-resize-button) {
   right: 0 !important;
   width: 10px !important;
