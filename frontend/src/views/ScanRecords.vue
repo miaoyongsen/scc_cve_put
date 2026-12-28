@@ -61,7 +61,7 @@
         <p v-if="!fixHistory.length">暂无修改记录</p>
         <p v-for="(entry,index) in fixHistory" :key="index"><time>{{ entry.time }}</time>　{{ entry.content || '（已清空）' }}</p>
       </section>
-      <p v-for="(value,key) in details" :key="key"><b>{{ key === 'Fix' ? '备注（Fix）' : key }}</b>　{{ value || '—' }}</p>
+      <p v-for="(value,key) in details" :key="key"><b>{{ key === 'Fix' ? '备注（Fix）' : key }}</b>　<ScanDeadline v-if="key==='SLA截止时间'" :value="value"/><template v-else>{{ value || '—' }}</template></p>
     </div>
   </n-modal>
   <n-modal v-model:show="visible" preset="card" title="导入漏扫记录" style="width:min(460px,94vw)"
@@ -102,7 +102,7 @@ import { h, computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import ScanDedup from './ScanDedup.vue'
 import ScanHistory from './ScanHistory.vue'
-import { scanColumns, saveScanFile } from './scanColumns'
+import { scanColumns, saveScanFile, ScanDeadline } from './scanColumns'
 import { NAlert, NSelect, NButton, NCard, NDataTable, NDatePicker, NRadioButton, NRadioGroup, NInput, NModal, NPagination, NSpace, NText, useMessage } from 'naive-ui'
 import { editScanFix, editScanRecord, removeScanRecord, scanRecords, importScanRecords, exportScanRecords, deleteScanFindings } from '../api'
 
@@ -266,10 +266,11 @@ async function load(target, size = pageSize.value) {
     if(target>1 && !data.items.length) return await load(Math.max(1,Math.ceil(data.total/size)),size)
     headers.value=data.headers
     const displayHeaders = data.headers.flatMap(key =>
-      key === '通知日' ? [key, 'SLA时限', 'SLA截止时间'] : [key])
+      key === '通知日' ? [key, 'SLA截止时间'] : [key])
     columns.value = scanColumns(displayHeaders, row => {
       fixHistory.value = row.fix_history || []
-      details.value = row.details
+      const { SLA时限: omitted, ...visibleDetails } = row.details
+      details.value = visibleDetails
       detailOpen.value = true
     })
     fixId.value = null
@@ -277,8 +278,7 @@ async function load(target, size = pageSize.value) {
       if (col.key === 'Fix') Object.assign(col, {
         title:'备注（Fix）', width:320, minWidth:220, ellipsis:false, render:renderFix
       })
-      if (col.key === 'Fix Date' || col.key === 'SLA截止时间') col.width = 195
-      if (col.key === 'SLA时限') col.width = 115
+      if (col.key === 'Fix Date') col.width = 195
       col.width = widths[col.key] || col.width
     }
     columns.value.unshift({type:'selection',fixed:'left',width:44})

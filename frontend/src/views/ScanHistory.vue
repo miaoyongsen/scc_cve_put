@@ -43,7 +43,7 @@
       <b>最近 3 次备注修改（北京时间）</b>
       <p v-if="!detail.fix_history?.length">暂无修改记录</p>
       <p v-for="(entry,index) in detail.fix_history" :key="index" style="white-space:pre-wrap">{{ entry.time }}　{{ entry.content || '（已清空）' }}</p>
-      <p v-for="key in headers" :key="key"><b>{{ key }}</b>　{{ detail[key] || '—' }}</p>
+      <p v-for="key in headers" :key="key"><b>{{ key }}</b>　<ScanDeadline v-if="key==='SLA截止时间'" :value="detail[key]"/><template v-else>{{ detail[key] || '—' }}</template></p>
     </div>
   </n-modal>
 </template>
@@ -51,7 +51,7 @@
 const emit = defineEmits(['changed'])
 import { ref,onMounted } from 'vue'
 import { NCheckbox,NSpace,NText,NRadioGroup,NRadioButton,NDatePicker,NButton,NModal,NInput,NAlert,useMessage } from 'naive-ui'
-import { saveScanFile } from './scanColumns'
+import { saveScanFile, ScanDeadline } from './scanColumns'
 import { scanHistory,importHistory,exportScanHistory } from '../api'
 import ScanTable from './ScanTable.vue'
 const message=useMessage(),headers=ref([])
@@ -75,7 +75,7 @@ async function load(p=1,s=size.value) {
   busy.value=true
   try {
     const res=await scanHistory({scan_type:scope.value,month:month.value||'',page:p,page_size:s})
-    headers.value=res.headers
+    headers.value=res.headers.filter(key=>key!=='SLA时限')
     rows.value=res.items
     total.value=res.total
     page.value=p
