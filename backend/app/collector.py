@@ -14,7 +14,7 @@ import socket
 from datetime import datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlparse
-import xml.etree.ElementTree as ET
+from .feed_xml import parse_feed
 
 import httpx
 from sqlalchemy import select, text
@@ -135,7 +135,7 @@ def validate_url(url):
             raise ValueError("Private or reserved IP address not allowed")
     return url
 
-def read_feed(url, api_key="", header_name="Authorization", on_status=None):
+def read_feed(url, api_key="", header_name="Authorization", on_status=None, recovery=None):
     validate_url(url)
     # Redirects disabled; source URL is validated before any request.
     # For public exposure, enforce egress firewall rules as well.
@@ -153,7 +153,7 @@ def read_feed(url, api_key="", header_name="Authorization", on_status=None):
                 if received>max_feed_bytes:
                     raise ValueError("Feed too large (30 MB limit)")
                 chunks.append(chunk)
-    root=ET.fromstring(b"".join(chunks))
+    root=parse_feed(b"".join(chunks), recovery if recovery is not None else {})
     if root.tag.lower().endswith("rss") or root.tag.lower()=="rss":
         entries=root.findall("./channel/item")
     elif root.tag=="{http://www.w3.org/2005/Atom}feed":
@@ -220,7 +220,8 @@ def _collect_configured_sources(progress=None, sources=None, summary=None):
                 credential=db.get(SourceCredential,source_id)
                 key=credential.api_key if credential else ""
                 header=credential.header_name if credential else "Authorization"
-            for item in read_feed(notes,key,header,on_status=lambda code:detail.update(http_status=code)):
+            recovery={}
+            for item in read_feed(notes,key,header,recovery=recovery,on_status=lambda code:detail.update(http_status=code)):
                 summary["items"]+=1
                 detail["items"]+=1
                 item["from"]=name
@@ -315,6 +316,13 @@ def _collect_configured_sources(progress=None, sources=None, summary=None):
                         detail["status"]="partial"
                         detail.setdefault("notification_errors",[]).append(str(exc)[:500])
                         summary["errors"].append(f"{name}: 推送失败: {str(exc)[:300]}")
+            if recovery:
+                detail["xml_recovery"]=recovery
+                if recovery.get("skipped"):
+                    detail["status"]="partial"
+                    detail["error"]="XML 解析异常，跳过 {} 条，采集 {} 条（{}）".format(
+                        recovery["skipped"], detail["items"], recovery["reason"])
+                    summary["errors"].append(f"{name}: {detail['error']}")
             if detail["status"]=="running":detail["status"]="done"
         except Exception as exc:
             detail["status"]="error"
