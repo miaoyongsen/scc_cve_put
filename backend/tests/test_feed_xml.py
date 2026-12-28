@@ -61,3 +61,30 @@ def test_feed_response(monkeypatch):
     assert "line 3750, column 214" in stats["reason"]
     assert stats["skipped"] == 1
     assert [i["title"] for i in items] == ["& bad", "CVE-2026-12345"]
+
+
+def test_repair_one_in_500():
+    good = b"<item><title>good</title></item>"
+    data = (b"<rss><channel>" + good * 250 + b"\n"*4262 + b" "*200 +
+            b"<item><title>< 3.0</title><description>CVE-2026-12345</description>"
+            b"<link>https://example.org/123</link></item>" + good * 249 + b"</channel></rss>")
+    stats = {}
+    items = parse_feed(data, stats).findall("./channel/item")
+    assert len(items) == 500
+    assert items[250].findtext("title") == "< 3.0"
+    assert items[250].findtext("description") == "CVE-2026-12345"
+    assert items[250].findtext("link") == "https://example.org/123"
+    assert stats["repaired"] == 1 and stats["skipped"] == 0
+    assert "line 4263, column 214" in stats["reason"]
+
+
+def test_repair_and_skip():
+    data = (b"<rss><channel><item><title>x</title><description>bad\xff &#0; &#65; "
+            b"<![CDATA[A < B & C]]></description></item><item><title></item>"
+            b"<item><title>last</title></item></channel></rss>")
+    stats = {}
+    root = parse_feed(data, stats)
+    assert root.findtext(".//description") == "bad\ufffd &#0; A A < B & C"
+    assert [x.text for x in root.findall(".//title")] == ["x", "last"]
+    assert stats["repaired"] == stats["skipped"] == 1
+    assert "第 2 条" in stats["reason"]
