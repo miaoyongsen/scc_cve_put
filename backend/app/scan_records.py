@@ -24,7 +24,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from .scan_dates import scan_date
 from .scan_csv import csv_field, csv_rows
 from .scan_dedup import (HISTORY, PORT_SEPARATOR, analyze, history_scope, identifiers,
-                         report_fields, split_ports, target)
+                         normalize_port, report_fields, split_ports, target)
 from .core import Base, auth, engine
 from .tabular_import import MAX_BYTES, normalize_header
 
@@ -161,7 +161,8 @@ def parse_rows(rows, severity):
             if target and fields.get("Severity", "").strip().casefold() != target:
                 skipped += 1
                 continue
-            if PORT_SEPARATOR.search(fields.get("Affected Ports", "")):
+            fields["Affected Ports"] = normalize_port(fields.get("Affected Ports"))
+            if PORT_SEPARATOR.search(fields["Affected Ports"]):
                 records.extend({"fields": item} for item in expand_ports(fields, "Affected Ports", n))
             else:
                 records.append({"fields": fields})
@@ -390,6 +391,31 @@ def migrate_import_scopes():
                     conn.execute(table.update().where(table.c.id == row.id).values(scope=scope, fingerprint=fingerprint))
 
 
+def migrate_zero_ports():
+    # Keep a copy of each changed row, including collisions with existing blank ports.
+    with engine.begin() as conn:
+        conn.execute(text("BEGIN IMMEDIATE"))
+        if conn.scalar(text("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_zero_history_v1'")):
+            return
+        conn.execute(text("""CREATE TABLE scan_zero_records_v1 AS SELECT * FROM scan_records
+            WHERE trim(json_extract(fields, '$."Affected Ports"')) = '0'"""))
+        conn.execute(text("""UPDATE scan_records SET fields=json_set(fields, '$."Affected Ports"', '')
+            WHERE id IN (SELECT id FROM scan_zero_records_v1)"""))
+        conn.execute(text("""CREATE TABLE scan_zero_history_v1 AS SELECT * FROM scan_history
+            WHERE trim(json_extract(fields, '$.Port')) = '0'"""))
+        table = ScanHistory.__table__
+        backup = text("SELECT id, scope, month, fields FROM scan_zero_history_v1").columns(fields=JSON)
+        for row in conn.execute(backup):
+            fields = {**row.fields, "Port": ""}
+            key = history_fingerprint(row.scope, row.month, fields)
+            other = conn.scalar(select(table.c.id).where(table.c.fingerprint == key, table.c.id != row.id))
+            if other is not None:
+                conn.execute(table.delete().where(table.c.id == row.id))
+            else:
+                conn.execute(table.update().where(table.c.id == row.id).values(fields=fields, fingerprint=key))
+
+
+migrate_zero_ports()
 migrate_import_scopes()
 
 

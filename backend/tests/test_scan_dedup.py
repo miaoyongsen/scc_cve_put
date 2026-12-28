@@ -56,8 +56,8 @@ class ScanDedupTests(unittest.TestCase):
         rows = [finding(port=""), finding(port="443"), finding(port="0")]
         old = analyze([(1, rows[0])], [], True)["保留"][0]
         result = analyze(enumerate(rows), [("2024-11", old)], True)
-        self.assertEqual([r["Port"] for r in result["历史排除"]], [""])
-        self.assertEqual([r["Port"] for r in result["保留"]], ["443", "0"])
+        self.assertEqual([r["Port"] for r in result["历史排除"]], ["", ""])
+        self.assertEqual([r["Port"] for r in result["保留"]], ["443"])
         result = analyze([(1, rows[0])], [("2024-11", dict(old, Port="443"))], True)
         self.assertEqual(len(result["保留"]), 1)
 
@@ -79,5 +79,8 @@ class ScanDedupTests(unittest.TestCase):
             self.assertEqual(split_ports(raw), ["1433", "57592"])
         self.assertEqual(split_ports("1433; 57592,443,53/udp"), ["1433", "57592", "443", "53/udp"])
         self.assertEqual(split_ports(""), [""])
+        self.assertEqual(split_ports(0), [""])
+        self.assertEqual(split_ports(" 0;0 "), [""])
+        self.assertEqual(split_ports("0,1433;57592,0"), ["1433", "57592"])
         with self.assertRaises(ValueError):
             split_ports("1433;invalid")

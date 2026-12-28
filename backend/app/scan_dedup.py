@@ -13,6 +13,7 @@ RANK = {"critical": 5, "high": 4, "medium": 3, "low": 2, "info": 1}
 
 def report_fields(raw):
     fields = {key: raw.get(key) or raw.get(ALIASES.get(key, key), "") for key in HISTORY}
+    fields["Port"] = normalize_port(fields["Port"])
     fields["Scan Date"] = raw.get("漏扫月份") or fields["Scan Date"][:7]
     return fields
 
@@ -37,11 +38,16 @@ PORT = re.compile(r"\d{1,5}(?:/(?:tcp|udp))?", re.I)
 PORT_SEPARATOR = re.compile(r"[,;，；]")
 
 
+def normalize_port(value):
+    port = str(value or "").strip()
+    return "" if port == "0" else port
+
+
 def split_ports(value):
     """Return distinct ports in source order, preserving a host-only finding."""
     ports = {}
-    for item in PORT_SEPARATOR.split(value):
-        item = item.strip()
+    for item in PORT_SEPARATOR.split(str(value or "")):
+        item = normalize_port(item)
         if not item:
             continue
         if not PORT.fullmatch(item):
@@ -52,7 +58,7 @@ def split_ports(value):
 
 def target(row):
     host = row["Affected Hosts"].strip().lower()
-    port = row["Port"].strip().lower()
+    port = normalize_port(row["Port"]).lower()
     if not host or host in ("-", "/", "n/a", "unknown"):
         return None
     # A host-level finding has no port. Keep the empty string as a distinct key.
