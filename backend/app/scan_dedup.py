@@ -33,13 +33,30 @@ def history_scope(host):
     return "内网" if any(ip in network for network in PRIVATE_NETWORKS) else "外网"
 
 
+PORT = re.compile(r"\d{1,5}(?:/(?:tcp|udp))?", re.I)
+PORT_SEPARATOR = re.compile(r"[,;，；]")
+
+
+def split_ports(value):
+    """Return distinct ports in source order, preserving a host-only finding."""
+    ports = {}
+    for item in PORT_SEPARATOR.split(value):
+        item = item.strip()
+        if not item:
+            continue
+        if not PORT.fullmatch(item):
+            raise ValueError(item[:40])
+        ports.setdefault(item.lower(), item)
+    return list(ports.values()) or [""]
+
+
 def target(row):
     host = row["Affected Hosts"].strip().lower()
     port = row["Port"].strip().lower()
     if not host or host in ("-", "/", "n/a", "unknown"):
         return None
     # A host-level finding has no port. Keep the empty string as a distinct key.
-    if port and not re.fullmatch(r"\d{1,5}(?:/(?:tcp|udp))?", port):
+    if port and not PORT.fullmatch(port):
         return None
     try:
         ip = ipaddress.ip_address(host)

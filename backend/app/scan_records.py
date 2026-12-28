@@ -23,7 +23,8 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .scan_dates import scan_date
 from .scan_csv import csv_field, csv_rows
-from .scan_dedup import HISTORY, analyze, history_scope, identifiers, report_fields, target
+from .scan_dedup import (HISTORY, PORT_SEPARATOR, analyze, history_scope, identifiers,
+                         report_fields, split_ports, target)
 from .core import Base, auth, engine
 from .tabular_import import MAX_BYTES, normalize_header
 
@@ -47,6 +48,50 @@ class ScanRecord(Base):
 
 
 ScanRecord.__table__.create(engine, checkfirst=True)
+
+
+def migrate_multi_ports():
+    # Older raw scans could contain lists. History imports previously rejected them.
+    with engine.begin() as conn:
+        conn.execute(text("BEGIN IMMEDIATE"))
+        if conn.scalar(text("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_ports_backup_v1'")):
+            return
+        conn.execute(text("CREATE TABLE scan_ports_backup_v1 AS SELECT * FROM scan_records WHERE 0"))
+        table = ScanRecord.__table__
+        last = 0
+        end = conn.scalar(select(func.max(table.c.id))) or 0
+        while last < end:
+            batch = conn.execute(select(table).where(table.c.id.between(last + 1, end))
+                                 .order_by(table.c.id).limit(200)).all()
+            if not batch:
+                break
+            last = batch[-1].id
+            for row in batch:
+                raw = row.fields.get("Affected Ports") or ""
+                if not PORT_SEPARATOR.search(raw):
+                    continue
+                try:
+                    ports = split_ports(raw)
+                except ValueError:
+                    continue  # Preserve legacy free text without guessing.
+                conn.execute(text("INSERT INTO scan_ports_backup_v1 SELECT * FROM scan_records WHERE id=:id"),
+                             {"id": row.id})
+                conn.execute(table.update().where(table.c.id == row.id).values(
+                    fields={**row.fields, "Affected Ports": ports[0]}))
+                if len(ports) > 1:
+                    conn.execute(table.insert(), [{"fields": {**row.fields, "Affected Ports": p}} for p in ports[1:]])
+
+
+migrate_multi_ports()
+
+
+def expand_ports(fields, key, line):
+    try:
+        ports = split_ports(fields.get(key, ""))
+    except ValueError as exc:
+        raise HTTPException(422, f"第 {line} 行端口「{exc}」无效，多个端口请用逗号或分号分隔") from exc
+    for port in ports:
+        yield {**fields, key: port}
 
 
 def sheet_index(names, name):
@@ -116,7 +161,10 @@ def parse_rows(rows, severity):
             if target and fields.get("Severity", "").strip().casefold() != target:
                 skipped += 1
                 continue
-            records.append({"fields": fields})
+            if PORT_SEPARATOR.search(fields.get("Affected Ports", "")):
+                records.extend({"fields": item} for item in expand_ports(fields, "Affected Ports", n))
+            else:
+                records.append({"fields": fields})
     if not columns:
         raise HTTPException(422, "前 30 行未识别到漏扫表头，请检查 Finding Name 和 Affected Hosts 列")
     if not records and skipped:
@@ -297,13 +345,11 @@ def parse_history(rows, _, year="", fixed_month="", month_year=False):
         except ValueError as exc:
             raw = data["Scan Date"][:60] or "空白"
             raise HTTPException(422, f"第 {n} 行 Scan Date「{raw}」无法识别，{exc}") from exc
-        if not target(data):
-            if not target({**data, "Port": ""}):
-                raise HTTPException(422, f"第 {n} 行 Affected Hosts 需填写单个域名或 IP")
-            raise HTTPException(422, f"第 {n} 行 Port「{data['Port'][:40]}」格式错误，请填写单个端口或留空")
+        if not target({**data, "Port": ""}):
+            raise HTTPException(422, f"第 {n} 行 Affected Hosts 需填写单个域名或 IP")
         if not identifiers(data):
             raise HTTPException(422, f"第 {n} 行需填写 CVE 或 Finding Name")
-        result.append(data)
+        result.extend(expand_ports(data, "Port", n))
     if not result:
         raise HTTPException(422, "未识别到历史数据，请检查工作表及 Scan Date、Affected Hosts、Port、CVE、Finding Name 表头")
     return result

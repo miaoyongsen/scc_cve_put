@@ -72,3 +72,12 @@ class ScanDedupTests(unittest.TestCase):
             self.assertEqual(history_scope(host), "内网", host)
         for host in ("172.15.255.255", "172.32.0.1", "8.8.8.8", "10.1.1.1.example", "intranet.local"):
             self.assertEqual(history_scope(host), "外网", host)
+
+    def test_split_ports(self):
+        from app.scan_dedup import split_ports
+        for raw in ("1433; 57592", "1433,57592", " 1433，57592；1433; "):
+            self.assertEqual(split_ports(raw), ["1433", "57592"])
+        self.assertEqual(split_ports("1433; 57592,443,53/udp"), ["1433", "57592", "443", "53/udp"])
+        self.assertEqual(split_ports(""), [""])
+        with self.assertRaises(ValueError):
+            split_ports("1433;invalid")
