@@ -17,7 +17,7 @@ from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, Field
 from sqlalchemy import JSON, Integer, delete, func, insert, select
-from sqlalchemy import String, text
+from sqlalchemy import String, case, literal, text, union_all
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
@@ -237,12 +237,39 @@ def bulk_delete(selection: ScanSelection):
 
 
 @router.get("")
-def list_records(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=500)):
+def list_records(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=500),
+                 month: str = "", scan_type: Literal["", "内网", "外网"] = "",
+                 source: Literal["", "普通导入", "历史导入", "确认下发"] = ""):
+    # Sort small keys across both stores before fetching the page's large plugin outputs.
+    raw = select(ScanRecord.id.label("rid"), ScanRecord.fields["漏扫月份"].as_string().label("month"),
+                 ScanRecord.fields["漏扫类型"].as_string().label("scope"), literal("普通导入").label("origin"),
+                 literal(0).label("archived"))
+    archive = select(ScanHistory.id, ScanHistory.month, ScanHistory.scope,
+                     case((ScanHistory.fields["来源"].as_string() == "确认下发", "确认下发"), else_="历史导入"),
+                     literal(1))
+    combined = union_all(raw, archive).subquery()
+    c = combined.c
+    filters = [column == value for column, value in
+               ((c.month, month), (c.scope, scan_type), (c.origin, source)) if value]
+    query = select(combined).where(*filters).order_by(c.month.desc(), c.archived, c.rid.desc())
     with Session(engine) as db:
-        total = db.scalar(select(func.count()).select_from(ScanRecord))
-        query = select(ScanRecord).order_by(ScanRecord.id.desc()).offset((page-1)*page_size).limit(page_size)
-        return {"headers": HISTORY, "total": total,
-                "items": [{**report_fields(r.fields), "id": r.id, "details": {"#": r.id, **r.fields, "Scan Date": r.fields["漏扫月份"]}} for r in db.scalars(query)]}
+        total = db.scalar(select(func.count()).select_from(combined).where(*filters))
+        keys = db.execute(query.offset((page - 1) * page_size).limit(page_size)).all()
+        records = {}
+        for archived, model in enumerate((ScanRecord, ScanHistory)):
+            ids = [k.rid for k in keys if k.archived == archived]
+            if ids:
+                for rid, fields in db.execute(select(model.id, model.fields).where(model.id.in_(ids))):
+                    records[archived, rid] = fields
+        items = []
+        for k in keys:
+            fields = records.get((k.archived, k.rid))
+            if fields is None:
+                continue
+            meta = {"Scan Date": k.month, "漏扫类型": k.scope, "数据来源": k.origin}
+            items.append({**report_fields(fields), **meta, "id": f"history-{k.rid}" if k.archived else k.rid,
+                          "details": {"#": k.rid, **fields, **meta, "漏扫月份": k.month}})
+        return {"headers": ("Scan Date", "漏扫类型", "数据来源", *HISTORY[1:]), "total": total, "items": items}
 
 
 def add_sheet(book, title, headers):

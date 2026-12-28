@@ -10,8 +10,17 @@
         <n-button :disabled="busy || deleting || exporting" @click="download('csv')">导出原始 CSV</n-button>
       </n-space>
     </template>
+    <n-space align="center" style="margin-bottom:14px">
+      <n-date-picker type="month" clearable value-format="yyyy-MM" placeholder="全部月份"
+        :formatted-value="filters.month" :disabled="busy || deleting" @update:formatted-value="v=>filterBy('month',v)" />
+      <n-select style="width:145px" clearable placeholder="全部类型" :value="filters.scan_type"
+        :options="types" :disabled="busy || deleting" @update:value="v=>filterBy('scan_type',v)" />
+      <n-select style="width:155px" clearable placeholder="全部来源" :value="filters.source"
+        :options="sources" :disabled="busy || deleting" @update:value="v=>filterBy('source',v)" />
+      <n-button :disabled="busy || deleting" @click="resetFilters">重置</n-button>
+    </n-space>
     <div class="pager">
-      <span>共 {{ total }} 条，第 {{ page }} / {{ Math.max(1, Math.ceil(total / pageSize)) }} 页 · 点击日期查看编号、内外网及原始详情</span>
+      <span>共 {{ total }} 条，第 {{ page }} / {{ Math.max(1, Math.ceil(total / pageSize)) }} 页 · 点击日期查看详情，批量删除仅限普通导入</span>
       <n-pagination :page="page" :page-size="pageSize" :item-count="total" :disabled="busy || deleting"
         :page-sizes="[20, 50, 100, 200, 500]" show-size-picker show-quick-jumper
         @update:page="load" @update:page-size="size => load(1, size)" />
@@ -21,10 +30,10 @@
       :scroll-x="columns.reduce((sum,col)=>sum+col.width,0)" :single-line="false" />
   </n-card>
   <n-modal v-model:show="resultsOpen" @after-leave="initialResult=null" preset="card" title="去重结果" style="width:min(1500px,96vw)">
-    <ScanDedup :options="scope" :initial="initialResult" />
+    <ScanDedup @changed="resetFilters" :options="scope" :initial="initialResult" />
   </n-modal>
   <n-modal v-model:show="historyOpen" preset="card" title="历史漏扫记录" style="width:min(1500px,96vw)">
-    <ScanHistory />
+    <ScanHistory @changed="resetFilters" />
   </n-modal>
   <n-modal v-model:show="detailOpen" preset="card" title="原始漏扫详情" style="width:min(860px,94vw)">
     <div style="max-height:68vh;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap">
@@ -70,7 +79,7 @@ import { useRoute } from 'vue-router'
 import ScanDedup from './ScanDedup.vue'
 import ScanHistory from './ScanHistory.vue'
 import { scanColumns, saveScanFile } from './scanColumns'
-import { NAlert, NButton, NCard, NDataTable, NDatePicker, NRadioButton, NRadioGroup, NInput, NModal, NPagination, NSpace, NText, useMessage } from 'naive-ui'
+import { NAlert, NSelect, NButton, NCard, NDataTable, NDatePicker, NRadioButton, NRadioGroup, NInput, NModal, NPagination, NSpace, NText, useMessage } from 'naive-ui'
 import { scanRecords, importScanRecords, exportScanRecords, deleteScanRecords } from '../api'
 
 const message = useMessage()
@@ -78,7 +87,7 @@ const historyOpen = ref(useRoute().query.history === '1')
 const resultsOpen = ref(false), initialResult = ref(null), scope = ref(null)
 function openResults() {
   initialResult.value = null
-  const latest = rows.value[0]?.details
+  const latest = rows.value.find(row=>row['数据来源']==='普通导入')?.details
   if (!scope.value && latest) scope.value = {month:latest['漏扫月份'], scan_type:latest['漏扫类型']}
   resultsOpen.value = true
 }
@@ -86,7 +95,22 @@ const detailOpen = ref(false), details = ref({})
 const isCsv = computed(()=>file.value?.name.toLowerCase().endsWith('.csv'))
 const selected = ref([]), deleting = ref(false), severity = ref('')
 
+const types = ['内网','外网'].map(value=>({label:value,value}))
+const sources = ['普通导入','历史导入','确认下发'].map(value=>({label:value,value}))
+const filters = ref({})
+function filterBy(key,value) {
+  filters.value[key] = value
+  selected.value = []
+  return load(1)
+}
+function resetFilters() {
+  filters.value = {}
+  selected.value = []
+  return load(1)
+}
+
 function updateSelection(keys) {
+  keys = keys.filter(Number.isInteger)
   if (keys.length > 500) return message.warning('每次最多选择 500 条记录')
   selected.value = keys
 }
@@ -119,12 +143,12 @@ const file = ref(null), sheet = ref(''), error = ref('')
 async function load(target, size = pageSize.value) {
   busy.value = true
   try {
-    const data = await scanRecords(target, size)
+    const data = await scanRecords(target, size, filters.value)
     columns.value = scanColumns(data.headers, row => {
       details.value = row.details
       detailOpen.value = true
     })
-    columns.value.unshift({ type: 'selection', fixed: 'left', width: 44 })
+    columns.value.unshift({ type: 'selection', fixed: 'left', width: 44, disabled: row=>row['数据来源']!=='普通导入' })
     rows.value = data.items
     total.value = data.total
     pageSize.value = size
@@ -162,7 +186,7 @@ async function upload() {
     initialResult.value = result.dedup
     resultsOpen.value = true
     message.success('已从「' + result.sheet + '」导入 ' + result.count + ' 条，按等级跳过 ' + result.skipped + ' 条')
-    await load(1)
+    await resetFilters()
   } catch (e) {
     const detail = e.response?.data?.detail
     error.value = Array.isArray(detail) ? '请选择有效的漏扫月份和漏扫类型' : detail || '未收到导入结果，请刷新核对后再试'

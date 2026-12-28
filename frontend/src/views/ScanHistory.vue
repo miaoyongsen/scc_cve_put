@@ -40,6 +40,7 @@
   </n-modal>
 </template>
 <script setup>
+const emit = defineEmits(['changed'])
 import { ref,onMounted } from 'vue'
 import { NCheckbox,NSpace,NText,NRadioGroup,NRadioButton,NDatePicker,NButton,NModal,NInput,NAlert,useMessage } from 'naive-ui'
 import { saveScanFile } from './scanColumns'
@@ -101,6 +102,7 @@ async function upload() {
   busy.value=true
   try {
     const res=await importHistory(form)
+    if (res.count) emit('changed')
     const counts = res.counts
     message.success('内网新增 '+counts['内网']+' 条，外网新增 '+counts['外网']+' 条，跳过重复 '+res.skipped+' 条')
     if (res.count && !counts[scope.value]) scope.value=counts['内网'] ? '内网' : '外网'

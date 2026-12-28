@@ -33,6 +33,7 @@
 
 </template>
 <script setup>
+const emit = defineEmits(['changed'])
 import { ref,reactive,computed,watch } from 'vue'
 import { NSpace,NText,NRadioGroup,NRadioButton,NDatePicker,NButton,NInput,NAlert,useMessage } from 'naive-ui'
 import { previewScans,downloadScans,confirmScans } from '../api'
@@ -69,6 +70,7 @@ function confirm() {
   if(!window.confirm('确认已下发 '+filters.month+' '+filters.scan_type+' 全部 '+groups.value['保留'].length+' 条保留记录？加入历史后，后续月份将排除对应漏洞。此操作不会发送消息。')) return
   run(async data=>{
     const res=await confirmScans(data)
+    if (res.count) emit('changed')
     saved.value=true
     message.success('已加入 '+res.count+' 条，跳过重复 '+res.skipped+' 条')
   })
