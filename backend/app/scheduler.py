@@ -117,6 +117,10 @@ async def lifespan(app):
     # Manual delayed delivery runs independently of scheduled CVE collection.
     from .bulk_delayed_push import start_worker as start_bulk_push_worker, stop_worker as stop_bulk_push_worker
     start_bulk_push_worker()
+    from .cve_device_counts import device_count_loop, wake_counts
+    count_thread = threading.Thread(target=device_count_loop, args=(_stop,),
+                                    name="mde-cve-counts", daemon=True)
+    count_thread.start()
     if os.getenv("AUTO_COLLECT","false").lower()=="true":
         _stop.clear()
         _changed.clear()
@@ -129,6 +133,8 @@ async def lifespan(app):
         stop_waf_monitor()
         stop_monitor()
         _stop.set()
+        wake_counts.set()
+        count_thread.join(timeout=5)
         _changed.set()
         if _thread:_thread.join(timeout=5)
         if _archive_thread:_archive_thread.join(timeout=5)

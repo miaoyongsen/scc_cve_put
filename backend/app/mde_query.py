@@ -243,6 +243,37 @@ class CVELookupInput(BaseModel):
     cve: str=Field(min_length=13,max_length=32)
 
 
+def count_active_devices(cve):
+    """One aggregate request. No device details or IdentityInfo permissions needed."""
+    if not CVE_ID_PATTERN.fullmatch(cve):
+        raise HTTPException(422, "CVE 编号无效")
+    count_query = """let TargetCVE = "TARGET_CVE";
+let LatestDeviceInfo =
+    DeviceInfo
+    | summarize arg_max(Timestamp, SensorHealthState) by DeviceId
+    | where SensorHealthState =~ "Active";
+DeviceTvmSoftwareVulnerabilities
+| where CveId =~ TargetCVE
+| where isnotempty(DeviceId)
+| distinct DeviceId
+| join kind=inner (LatestDeviceInfo | project DeviceId) on DeviceId
+| summarize TotalDevices = count()""".replace("TARGET_CVE", cve)
+    total_response=_hunting_query(count_query)
+    total_rows=total_response["rows"]
+    if len(total_rows)!=1 or not isinstance(total_rows[0],dict):
+        raise HTTPException(502,"MDE 受影响设备统计结果格式异常")
+    count_value=next((v for k,v in total_rows[0].items()
+                      if str(k).lower() in ("totaldevices","count_","count","total")),None)
+    if isinstance(count_value, bool) or not isinstance(count_value, (int, str)):
+        raise HTTPException(502,"MDE 返回的设备总数无效")
+    try:
+        total=int(count_value)
+    except (TypeError,ValueError):
+        raise HTTPException(502,"MDE 返回的设备总数无效")
+    if total<0:raise HTTPException(502,"MDE 返回的设备总数无效")
+    return total
+
+
 @router.post("/cve-lookup")
 def cve_lookup(body:CVELookupInput):
     """Return a precise device count and the first ten matching devices.
@@ -273,9 +304,7 @@ let VulnerableDevices =
         VulnerabilitySeverityLevel = take_any(VulnerabilitySeverityLevel)
         by DeviceId, CveId;
 """.replace("TARGET_CVE", cve)
-    count_query = query_prefix + """VulnerableDevices
-| join kind=inner (LatestDeviceInfo | project DeviceId) on DeviceId
-| summarize TotalDevices = count()"""
+    total=count_active_devices(cve)
     detail_query = query_prefix + """let UserInfo =
     LatestDeviceInfo
     | mv-expand User = parse_json(LoggedOnUsers)
@@ -333,19 +362,6 @@ VulnerableDevices
 | order by DeviceName asc
 | take 10
 """
-    total_response=_hunting_query(count_query)
-    total_rows=total_response["rows"]
-    if len(total_rows)!=1 or not isinstance(total_rows[0],dict):
-        raise HTTPException(502,"MDE 受影响设备统计结果格式异常")
-    count_value=next((v for k,v in total_rows[0].items()
-                      if str(k).lower() in ("totaldevices","count_","count","total")),None)
-    if count_value is None and len(total_rows[0])==1:
-        count_value=next(iter(total_rows[0].values()))
-    try:
-        total=int(count_value)
-    except (TypeError,ValueError):
-        raise HTTPException(502,"MDE 返回的设备总数无效")
-    if total<0:raise HTTPException(502,"MDE 返回的设备总数无效")
     details=_hunting_query(detail_query)["rows"] if total else []
     return {"code":0,"data":{
         "cve":cve,"total":total,"returned":len(details),

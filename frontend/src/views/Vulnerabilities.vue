@@ -1,6 +1,6 @@
 <template><div class="shell"><main><div class="head"><div><h2>漏洞监控</h2><n-text depth="3">WatchVuln 多源高价值漏洞情报</n-text></div><n-space><n-button type="info" :disabled="!checkedIds.length || schedulingBulkPush" :loading="schedulingBulkPush" @click="bulkPushAfterHour">批量推送（1小时后）（{{checkedIds.length}}）</n-button><n-text v-if="delayedPending" depth="3">延时待推送 {{delayedPending}} 条</n-text><n-button type="error" :disabled="!checkedIds.length" :loading="deleting" @click="bulkDelete">批量删除（{{checkedIds.length}}）</n-button><n-button :loading="enriching" @click="enrichOld">补全历史等级</n-button><n-button @click="openReviews">人工审核（{{pendingReviewCount}}）</n-button><n-button type="primary" :loading="refreshing" @click="refreshNow">立即采集</n-button><n-button @click="openManualCve">手动查询推送</n-button></n-space></div><n-space style="margin:20px 0"><n-input v-model:value="q" clearable placeholder="搜索标题 / CVE" @keyup.enter="queryMonitor"/><n-select v-model:value="severity" multiple clearable placeholder="严重程度" style="width:130px" :options="options" @update:value="queryMonitor"/><n-input v-model:value="source" clearable placeholder="来源" @keyup.enter="queryMonitor"/><n-select v-model:value="delivery" clearable placeholder="企业微信推送" style="width:185px" :options="deliveryOptions" @update:value="queryMonitor"/>
 <n-button @click="queryMonitor">查询</n-button>
-<n-button secondary type="primary" :loading="exporting" :disabled="loading" @click="exportMonitor" title="导出全部筛选结果、各来源原始数据及采集快照">导出 Excel（含原始数据）</n-button><n-text depth="3">共 {{total}} 组，当前显示 {{rows.length}} 组</n-text><n-text depth="3">每页</n-text><n-select :value="pageSize" :options="pageSizeOptions" style="width:110px" @update:value="changePageSize"/></n-space><div class="vulnerability-table-scroll"><n-data-table remote striped :row-key="row=>row.id" v-model:checked-row-keys="checkedIds" :columns="columns" :data="rows" :loading="loading" :scroll-x="1800" :single-line="false" size="small" :expanded-row-keys="expanded" @update:expanded-row-keys="expandRows" :pagination="pagination" @update:page="changePage" @update:page-size="changePageSize" @update:sorter="changeSorter"/></div><n-modal v-model:show="show" preset="card" :title="selected?.title||'漏洞详情'" style="width:min(850px,95vw)"><n-descriptions v-if="selected" bordered :column="2"><n-descriptions-item label="CVE">{{selected.cve||'--'}}</n-descriptions-item><n-descriptions-item label="严重程度">{{selected.severity}}</n-descriptions-item><n-descriptions-item label="来源">{{selected.from}}</n-descriptions-item><n-descriptions-item label="内容类型">{{contentLabel(selected)}}</n-descriptions-item><n-descriptions-item label="命中关键词"><n-space size="small"><n-tag v-for="kw in selected.matched_keywords||[]" :key="kw" size="small" type="info">{{kw}}</n-tag><span v-if="!(selected.matched_keywords||[]).length">—</span></n-space></n-descriptions-item><n-descriptions-item label="披露时间">{{formatDate(selected.disclosure)}}</n-descriptions-item><n-descriptions-item label="采集时间">{{formatDate(selected.first_seen)}}</n-descriptions-item><n-descriptions-item label="描述" :span="2"><div style="white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;max-height:340px;overflow:auto">{{selected.description||'暂无描述'}}</div></n-descriptions-item><n-descriptions-item label="原始数据" :span="2"><a v-if="rawLink(selected)" :href="rawLink(selected)" target="_blank" rel="noopener noreferrer">查看原始数据 ↗</a><span v-else>无原始链接</span></n-descriptions-item><n-descriptions-item label="修复建议" :span="2">{{selected.solutions}}</n-descriptions-item><n-descriptions-item v-if="selected.cve" label="完整 AI 研判" :span="2"><div style="white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;max-height:480px;overflow:auto">{{aiLoading?"正在加载……":aiDetail?.result||"暂无 AI 研判结果"}}</div></n-descriptions-item></n-descriptions></n-modal><n-modal v-model:show="showManualCve" preset="card" title="手动查询 CVE 并推送" style="width:min(650px,95vw)">
+<n-button secondary type="primary" :loading="exporting" :disabled="loading" @click="exportMonitor" title="导出全部筛选结果、各来源原始数据及采集快照">导出 Excel（含原始数据）</n-button><n-text depth="3">共 {{total}} 组，当前显示 {{rows.length}} 组</n-text><n-text depth="3">每页</n-text><n-select :value="pageSize" :options="pageSizeOptions" style="width:110px" @update:value="changePageSize"/></n-space><div class="vulnerability-table-scroll"><n-data-table remote striped :row-key="row=>row.id" v-model:checked-row-keys="checkedIds" :columns="columns" :data="rows" :loading="loading" :scroll-x="1920" :single-line="false" size="small" :expanded-row-keys="expanded" @update:expanded-row-keys="expandRows" :pagination="pagination" @update:page="changePage" @update:page-size="changePageSize" @update:sorter="changeSorter"/></div><n-modal v-model:show="show" preset="card" :title="selected?.title||'漏洞详情'" style="width:min(850px,95vw)"><n-descriptions v-if="selected" bordered :column="2"><n-descriptions-item label="CVE">{{selected.cve||'--'}}</n-descriptions-item><n-descriptions-item label="严重程度">{{selected.severity}}</n-descriptions-item><n-descriptions-item label="来源">{{selected.from}}</n-descriptions-item><n-descriptions-item label="内容类型">{{contentLabel(selected)}}</n-descriptions-item><n-descriptions-item label="命中关键词"><n-space size="small"><n-tag v-for="kw in selected.matched_keywords||[]" :key="kw" size="small" type="info">{{kw}}</n-tag><span v-if="!(selected.matched_keywords||[]).length">—</span></n-space></n-descriptions-item><n-descriptions-item label="披露时间">{{formatDate(selected.disclosure)}}</n-descriptions-item><n-descriptions-item label="采集时间">{{formatDate(selected.first_seen)}}</n-descriptions-item><n-descriptions-item label="描述" :span="2"><div style="white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;max-height:340px;overflow:auto">{{selected.description||'暂无描述'}}</div></n-descriptions-item><n-descriptions-item label="原始数据" :span="2"><a v-if="rawLink(selected)" :href="rawLink(selected)" target="_blank" rel="noopener noreferrer">查看原始数据 ↗</a><span v-else>无原始链接</span></n-descriptions-item><n-descriptions-item label="修复建议" :span="2">{{selected.solutions}}</n-descriptions-item><n-descriptions-item v-if="selected.cve" label="完整 AI 研判" :span="2"><div style="white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;max-height:480px;overflow:auto">{{aiLoading?"正在加载……":aiDetail?.result||"暂无 AI 研判结果"}}</div></n-descriptions-item></n-descriptions></n-modal><n-modal v-model:show="showManualCve" preset="card" title="手动查询 CVE 并推送" style="width:min(650px,95vw)">
   <n-space vertical :size="16">
     <n-text depth="3">输入 CVE 编号，查询标题和危害等级。查询成功且等级明确后，才能选择立即推送或等待下次合并推送。</n-text>
     <n-space align="center">
@@ -511,6 +511,39 @@ function columnSortOrder(key){
   return sortBy.value===key?(sortOrder.value==='asc'?'ascend':'descend'):false
 }
 function formatDate(value){if(!value)return '--';let normalized=String(value).trim();if(/^\d{4}-\d\d-\d\d[T ]\d\d:\d\d/.test(normalized)&&!/(Z|[+-]\d\d:?\d\d)$/.test(normalized))normalized=normalized.replace(' ','T')+'Z';let d=new Date(normalized);if(Number.isNaN(d.getTime()))return value;return new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(d)}
+const retryingCounts = reactive(new Set())
+async function retryDeviceCount(cve) {
+  if (retryingCounts.has(cve)) return
+  retryingCounts.add(cve)
+  try {
+    await axios.post('/api/v1/mde/device-counts/'+encodeURIComponent(cve)+'/retry', {}, {headers:manualAuth()})
+    for (const item of [...rows.value, ...Object.values(related.value).flat()]) {
+      if (item?.cve?.trim().toUpperCase() === cve && item.device_count_status === 'failed') {
+        item.device_count_status = 'queued'
+      }
+    }
+    msg.success('已加入重试队列，稍后刷新查看结果')
+  } catch (e) {
+    msg.error(e.response?.data?.detail || '重试失败，请刷新列表')
+  } finally {
+    retryingCounts.delete(cve)
+  }
+}
+const deviceColumn = {
+  title: '受影响设备', key: 'affected_devices', width: 120, align: 'center',
+  render(row) {
+    const cve = row.cve?.trim().toUpperCase()
+    if (!cve || row.severity !== '严重') return '—'
+    if (row.device_count_status === 'failed') {
+      return h(NButton, {text:true, type:'error', loading:retryingCounts.has(cve),
+        onClick:()=>retryDeviceCount(cve)}, ()=>'失败 · 重试')
+    }
+    if (['queued','running'].includes(row.device_count_status)) return '查询中'
+    if (!Number.isInteger(row.affected_devices)) return '—'
+    return h(NButton, {text:true, type:'primary', title:'查看 MDE CVE 查询 · '+cve,
+      onClick:()=>router.push({path:'/mde-cve-lookup',query:{cve}})}, ()=>String(row.affected_devices))
+  }
+}
 const columns = computed(() => [
   {
     type: 'expand',
@@ -520,6 +553,7 @@ const columns = computed(() => [
       const relatedColumns = [
         { title: '标题', key: 'title', minWidth: 250, render: item => h(NButton, { text: true, type: 'primary', onClick: () => open(item.id) }, () => item.title) },
         { title: '等级', key: 'severity', width: 90 },
+        deviceColumn,
         { title: '内容类型', key: 'content_type', width: 110, render: item => contentLabel(item) },
         { title: '命中关键词', key: 'matched_keywords', width: 210, render: item => renderMatchedKeywords(item) },
         { title: '企业微信推送', key: 'wecom_sent', width: 125, render: item => renderWecomStatus(item) },
@@ -536,6 +570,7 @@ const columns = computed(() => [
   },
   { type: 'selection', multiple: true },
   { title: '等级', key: 'severity', sorter: true, sortOrder: columnSortOrder('severity'), width: 90, render: row => h(NTag, { type: row.severity === '严重' ? 'error' : 'warning' }, () => row.severity || '未知') },
+  deviceColumn,
   { title: '漏洞标题', key: 'title', sorter: true, sortOrder: columnSortOrder('title'), minWidth: 300, render: row => h(NButton, { text: true, type: 'primary', onClick: () => (row.group_count||1)>1 ? toggleGroup(row.id) : open(row.id) }, () => h('span', { style: { whiteSpace: 'normal', overflowWrap: 'anywhere', textAlign: 'left', lineHeight: '1.5', display: 'inline-block' } }, row.title)) },
   { title: '内容类型', key: 'content_type', width: 110, render: row => h(NTag, { type: row.content_type==='article'?'info':'success' }, () => contentLabel(row)) },
   { title: '命中关键词', key: 'matched_keywords', width: 210, render: row => renderMatchedKeywords(row) },

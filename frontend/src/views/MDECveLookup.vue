@@ -32,11 +32,19 @@
 </div>
 </template>
 <script setup>
-import {ref,h} from 'vue'
+import {ref,h,watch} from 'vue'
+import {useRoute} from 'vue-router'
 import axios from 'axios'
 import {NAlert,NButton,NCard,NDataTable,NEmpty,NInput,NSpace,NSpin,NStatistic,NTag,NText} from 'naive-ui'
 
 const cve=ref(''),loading=ref(false),error=ref(''),result=ref(null)
+const route=useRoute()
+watch(()=>route.query.cve, value=>{
+  const code=typeof value==='string' ? value.trim().toUpperCase() : ''
+  cve.value=/^CVE-\d{4}-\d{4,}$/.test(code) ? code : ''
+  result.value=null
+  error.value=''
+},{immediate:true})
 const api=axios.create({baseURL:'/api/v1/mde',timeout:200000})
 api.interceptors.request.use(config=>{
   config.headers.Authorization='Bearer '+(localStorage.getItem('token')||'')
@@ -87,9 +95,9 @@ async function lookup(){
   result.value=null
   try{
     const response=await api.post('/cve-lookup',{cve:text})
-    result.value=response.data.data
+    if(cve.value.trim().toUpperCase()===text) result.value=response.data.data
   }catch(e){
-    error.value=typeof e.response?.data?.detail==='string'?e.response.data.detail:e.message
+    if(cve.value.trim().toUpperCase()===text) error.value=typeof e.response?.data?.detail==='string'?e.response.data.detail:e.message
   }finally{
     loading.value=false
   }

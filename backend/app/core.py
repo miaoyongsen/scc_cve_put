@@ -502,15 +502,7 @@ def list_run_records(page:int=1,size:int=30,tier:str="",status:str="",q:str=""):
             "id":x.id,"created_at":x.created_at,"source":x.source,"title":x.title,
             "cve":x.cve,"tier":x.tier,"status":x.status,"detail":x.detail,"url":x.url} for x in rows]}}
 
-def _monitor_query(severity, source, q, grouped, sort_by, sort_order, wecom_sent):
-    sortable={"disclosure":Vulnerability.disclosure,"first_seen":Vulnerability.first_seen,"last_seen":Vulnerability.last_seen,"severity":Vulnerability.severity,"title":Vulnerability.title,"cve":Vulnerability.cve,"source":Vulnerability.source}
-    sort_column=sortable.get(sort_by,Vulnerability.disclosure)
-    sort_order="asc" if sort_order=="asc" else "desc"
-    # SQLite stores disclosure as text; date/time ISO strings can be sorted chronologically.
-    if sort_by=="disclosure":
-        sort_column=(func.disclosure_timestamp(Vulnerability.disclosure)
-                     if engine.dialect.name=="sqlite" else Vulnerability.disclosure)
-    ordering=(sort_column.asc() if sort_order=="asc" else sort_column.desc()).nullslast()
+def visible_monitor_records():
     from .review import Review
     # Review workflow and monitoring are distinct:
     # - recorded: explicitly archived without a send
@@ -522,7 +514,19 @@ def _monitor_query(severity, source, q, grouped, sort_by, sort_order, wecom_sent
         (Review.status!="recorded") &
         ((Review.status!="approved") | (Vulnerability.wecom_sent.is_not(True)))
     )
-    stmt=select(Vulnerability).where(Vulnerability.content_type=="vulnerability", ~Vulnerability.id.in_(hidden_ids))
+    return select(Vulnerability).where(Vulnerability.content_type=="vulnerability", ~Vulnerability.id.in_(hidden_ids))
+
+
+def _monitor_query(severity, source, q, grouped, sort_by, sort_order, wecom_sent):
+    sortable={"disclosure":Vulnerability.disclosure,"first_seen":Vulnerability.first_seen,"last_seen":Vulnerability.last_seen,"severity":Vulnerability.severity,"title":Vulnerability.title,"cve":Vulnerability.cve,"source":Vulnerability.source}
+    sort_column=sortable.get(sort_by,Vulnerability.disclosure)
+    sort_order="asc" if sort_order=="asc" else "desc"
+    # SQLite stores disclosure as text; date/time ISO strings can be sorted chronologically.
+    if sort_by=="disclosure":
+        sort_column=(func.disclosure_timestamp(Vulnerability.disclosure)
+                     if engine.dialect.name=="sqlite" else Vulnerability.disclosure)
+    ordering=(sort_column.asc() if sort_order=="asc" else sort_column.desc()).nullslast()
+    stmt=visible_monitor_records()
     visible = stmt
     group_key=case((Vulnerability.cve!="",func.upper(Vulnerability.cve)),else_=func.concat("ID-",Vulnerability.id)) if engine.dialect.name!="sqlite" else case((Vulnerability.cve!="",func.upper(Vulnerability.cve)),else_=("ID-" + func.cast(Vulnerability.id,String)))
     if wecom_sent is not None:
@@ -675,6 +679,7 @@ def list_vulnerabilities(page:int=1,size:int=20,severity:str="",source:str="",q:
             total=db.scalar(select(func.count()).select_from(parents.subquery()))
             records=db.execute(parents.order_by(ordering,Vulnerability.id.desc()).offset((page-1)*size).limit(size)).all()
             output = _monitor_groups(db, records, visible, matches)
+            attach_device_counts(db, output)
             return {"code":0,"data":{"list":output,"total":total,"page":page,"size":size},"message":"success"}
         total=db.scalar(select(func.count()).select_from(stmt.subquery()))
         rows=db.scalars(stmt.order_by(ordering,Vulnerability.id.desc()).offset((page-1)*size).limit(size)).all()
@@ -697,6 +702,7 @@ def list_vulnerabilities(page:int=1,size:int=20,severity:str="",source:str="",q:
             item["pending_push"]=pending
             item["delivery_status"]="已推送" if row.wecom_sent is True else "未推送"
             output.append(item)
+        attach_device_counts(db, output)
         return {"code":0,"data":{"list":output,"total":total,"page":page,"size":size},"message":"success"}
 
 @app.get("/api/v1/vulnerabilities/{vuln_id}/related", dependencies=[Depends(auth)])
@@ -725,7 +731,9 @@ def related_vulnerabilities(vuln_id:int):
             Vulnerability.content_type=="vulnerability",
             ~Vulnerability.id.in_(hidden_ids)
         ).order_by(Vulnerability.first_seen.asc(),Vulnerability.id.asc())).all()
-        return {"code":0,"data":[serialize(v) for v in rows],"message":"success"}
+        output=[serialize(v) for v in rows]
+        attach_device_counts(db, output)
+        return {"code":0,"data":output,"message":"success"}
 
 @app.post("/api/v1/vulnerabilities/enrich-severity", dependencies=[Depends(auth)])
 def enrich_existing_severities():
@@ -925,6 +933,8 @@ app.include_router(msoc_router)
 
 from .mde_query import router as mde_router
 app.include_router(mde_router)
+from .cve_device_counts import attach_device_counts, router as device_count_router
+app.include_router(device_count_router)
 
 from .email_config import router as email_router
 app.include_router(email_router)
