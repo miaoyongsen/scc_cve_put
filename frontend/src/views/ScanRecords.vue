@@ -265,7 +265,9 @@ async function load(target, size = pageSize.value) {
     const data = await scanRecords(target, size, filters.value)
     if(target>1 && !data.items.length) return await load(Math.max(1,Math.ceil(data.total/size)),size)
     headers.value=data.headers
-    columns.value = scanColumns(data.headers, row => {
+    const displayHeaders = data.headers.flatMap(key =>
+      key === '通知日' ? [key, 'SLA时限', 'SLA截止时间'] : [key])
+    columns.value = scanColumns(displayHeaders, row => {
       fixHistory.value = row.fix_history || []
       details.value = row.details
       detailOpen.value = true
@@ -275,7 +277,8 @@ async function load(target, size = pageSize.value) {
       if (col.key === 'Fix') Object.assign(col, {
         title:'备注（Fix）', width:320, minWidth:220, ellipsis:false, render:renderFix
       })
-      if (col.key === 'Fix Date') col.width = 190
+      if (col.key === 'Fix Date' || col.key === 'SLA截止时间') col.width = 195
+      if (col.key === 'SLA时限') col.width = 115
       col.width = widths[col.key] || col.width
     }
     columns.value.unshift({type:'selection',fixed:'left',width:44})
@@ -371,4 +374,3 @@ onMounted(async () => {
 .pager { display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; flex-wrap:wrap; gap:10px }
 input { max-width:100% }
 </style>
-

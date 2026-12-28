@@ -22,6 +22,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .scan_dates import scan_date
+from .scan_sla import active_rules, scan_limits
 from .scan_csv import csv_field, csv_rows
 from .scan_dedup import (ALIASES, HISTORY, PORT_SEPARATOR, analyze, finding_keys, history_scope, identifiers,
                          normalize_port, region_value, report_fields, split_ports, target)
@@ -288,12 +289,14 @@ def list_records(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le
             if ids:
                 for rid, fields in db.execute(select(model.id, model.fields).where(model.id.in_(ids))):
                     records[archived, rid] = fields
+        rules = active_rules(db)
         items = []
         for k in keys:
             fields = records.get((k.archived, k.rid))
             if fields is None:
                 continue
-            meta = {"ID": k.uid, "Scan Date": k.month, "漏扫类型": k.scope}
+            meta = {"ID": k.uid, "Scan Date": k.month, "漏扫类型": k.scope,
+                    **scan_limits(rules, k.scope, fields)}
             items.append({**report_fields(fields), **meta, "id": f"history-{k.rid}" if k.archived else k.rid,
                           "fix_history": fields.get("_fix_history", []),
                           "archived": bool(k.archived), "revision": digest([fields, k.scope]),
@@ -735,10 +738,12 @@ def history_list(scan_type: Literal["内网", "外网"], month: str = "",
         query = select(ScanIndex.id, ScanHistory.fields).join_from(ScanHistory, ScanIndex,
             (ScanIndex.archived == 1) & (ScanIndex.rid == ScanHistory.id)).where(*filters).order_by(
             ScanHistory.month.desc(), ScanHistory.id.desc()).offset((page-1)*page_size).limit(page_size)
-        items = [{**{key: value for key, value in r.items() if not key.startswith("_fix_")},
+        rules = active_rules(db)
+        items = [{**scan_limits(rules, scan_type, r),
+                  **{key: value for key, value in r.items() if not key.startswith("_fix_")},
                   "fix_history": r.get("_fix_history", []), "ID": uid, "Scan Date": r["Scan Date"][:7]}
                  for uid, r in db.execute(query)]
-        return {"total": total, "headers": ("ID", *HISTORY), "items": items}
+        return {"total": total, "headers": ("ID", *HISTORY, "SLA时限", "SLA截止时间"), "items": items}
 
 
 class ScanOptions(BaseModel):
@@ -815,4 +820,3 @@ def export_dedup(opts: ScanOptions):
     book.save(output)
     return Response(output.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": 'attachment; filename="remediation.xlsx"'})
-
