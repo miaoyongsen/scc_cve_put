@@ -10,6 +10,7 @@ export const receiptBody=(requestId)=>http.get('/msoc/receipt-logs/'+encodeURICo
 export const scanRecords=(page,page_size,filters={})=>http.get('/scan-records',{params:{page,page_size,...filters}})
 export const importScanRecords=data=>http.post('/scan-records/import',data,{timeout:180000})
 export const exportScanRecords=(fmt='xlsx')=>http.get('/scan-records/export',{params:{fmt},responseType:'blob',timeout:180000})
+export const deleteScanFindings=items=>http.post('/scan-records/items/bulk-delete',{items})
 export const deleteScanRecords=ids=>http.post('/scan-records/bulk-delete',{ids})
 export const scanHistory=params=>http.get('/scan-records/history',{params})
 export const importHistory=data=>http.post('/scan-records/history/import',data,{timeout:180000})

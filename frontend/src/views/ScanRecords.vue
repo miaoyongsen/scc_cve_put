@@ -21,13 +21,13 @@
       <n-button :disabled="busy || deleting" @click="resetFilters">重置</n-button>
     </n-space>
     <div class="pager">
-      <span>共 {{ total }} 条，第 {{ page }} / {{ Math.max(1, Math.ceil(total / pageSize)) }} 页 · 点击 ID 查看详情，批量删除仅限普通导入</span>
+      <span>共 {{ total }} 条，第 {{ page }} / {{ Math.max(1, Math.ceil(total / pageSize)) }} 页 · 点击 ID 查看详情</span>
       <n-pagination :page="page" :page-size="pageSize" :item-count="total" :disabled="busy || deleting"
         :page-sizes="[20, 50, 100, 200, 500]" show-size-picker show-quick-jumper
         @update:page="load" @update:page-size="size => load(1, size)" />
     </div>
-    <n-data-table ref="table" @unstable-column-resize="resizeColumn" virtual-scroll :max-height="560" allow-checking-not-loaded :columns="columns" :data="rows" :loading="busy || deleting" :row-key="row=>row.id"
-      :checked-row-keys="selected" @update:checked-row-keys="updateSelection"
+    <n-data-table ref="table" class="scan-grid" @unstable-column-resize="resizeColumn" virtual-scroll :max-height="560" allow-checking-not-loaded :columns="columns" :data="rows" :loading="busy || deleting" :row-key="row=>row.ID"
+      :checked-row-keys="selected.map(item=>item.uid)" @update:checked-row-keys="updateSelection"
       :scroll-x="columns.reduce((sum,col)=>sum+col.width,0)" :single-line="false" />
   </n-card>
   <n-modal v-model:show="resultsOpen" @after-leave="initialResult=null" preset="card" title="去重结果" style="width:min(1500px,96vw)">
@@ -98,7 +98,7 @@ import ScanDedup from './ScanDedup.vue'
 import ScanHistory from './ScanHistory.vue'
 import { scanColumns, saveScanFile } from './scanColumns'
 import { NAlert, NSelect, NButton, NCard, NDataTable, NDatePicker, NRadioButton, NRadioGroup, NInput, NModal, NPagination, NSpace, NText, useMessage } from 'naive-ui'
-import { editScanRecord, removeScanRecord, scanRecords, importScanRecords, exportScanRecords, deleteScanRecords } from '../api'
+import { editScanRecord, removeScanRecord, scanRecords, importScanRecords, exportScanRecords, deleteScanFindings } from '../api'
 
 const message = useMessage()
 const historyOpen = ref(useRoute().query.history === '1')
@@ -132,16 +132,22 @@ function resetFilters() {
 function updateSelection(keys) {
   keys = keys.filter(Number.isInteger)
   if (keys.length > 500) return message.warning('每次最多选择 500 条记录')
-  selected.value = keys
+  const items = new Map(selected.value.map(item => [item.uid, item]))
+  for (const { ID: uid, revision, archived } of rows.value) {
+    if (!items.has(uid)) items.set(uid, { uid, revision, archived })
+  }
+  selected.value = keys.map(uid => items.get(uid)).filter(Boolean)
 }
 
 async function removeSelected() {
-  const ids = [...selected.value]
-  if (!ids.length || deleting.value) return
-  if (!window.confirm('确认删除已勾选的 ' + ids.length + ' 条漏扫记录？包括其他页已勾选的记录，删除后无法恢复。')) return
+  const items = selected.value.map(({uid, revision}) => ({uid, revision}))
+  if (!items.length || deleting.value) return
+  const historyCount = selected.value.filter(item => item.archived).length
+  const warning = historyCount ? '其中历史记录 ' + historyCount + ' 条，删除会影响后续去重。' : ''
+  if (!window.confirm('确认删除已勾选的 ' + items.length + ' 条漏扫记录？' + warning + '包括其他页已勾选的记录，删除后无法恢复。')) return
   deleting.value = true
   try {
-    const result = await deleteScanRecords(ids)
+    const result = await deleteScanFindings(items)
     selected.value = []
     message.success('已删除 ' + result.deleted + ' 条漏扫记录')
     await load(Math.min(page.value, Math.max(1, Math.ceil((total.value - result.deleted) / pageSize.value))))
@@ -193,7 +199,7 @@ async function removeOne(row) {
   deleting.value=true
   try {
     await removeScanRecord(row.ID,row.revision)
-    selected.value=selected.value.filter(id=>id!==row.id)
+    selected.value=selected.value.filter(item=>item.uid!==row.ID)
     message.success('已删除记录 #'+row.ID)
     await load(page.value)
   } catch(e) { message.error(e.response?.data?.detail||'删除失败，请刷新列表') }
@@ -214,7 +220,7 @@ async function load(target, size = pageSize.value) {
       detailOpen.value = true
     })
     for(const col of columns.value) col.width=widths[col.key] || col.width
-    columns.value.splice(1,0,{type:'selection',fixed:'left',width:44,disabled:row=>row.archived})
+    columns.value.unshift({type:'selection',fixed:'left',width:44})
     columns.value.push({key:'actions',title:'操作',fixed:'right',width:120,render:actions})
     rows.value = data.items
     total.value = data.total
@@ -279,6 +285,16 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.scan-grid :deep(.n-data-table-resize-button) {
+  right: 0 !important;
+  width: 10px !important;
+}
+.scan-grid :deep(.n-data-table-resize-button::after) {
+  left: auto !important;
+  right: 0 !important;
+  height: 100% !important;
+}
+
 .edit-fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;max-height:62vh;overflow:auto;padding:4px}
 .edit-fields label {display:grid;gap:4px}
 .edit-fields .wide {grid-column:1/-1}

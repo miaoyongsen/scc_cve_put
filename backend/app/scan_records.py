@@ -490,6 +490,10 @@ init_scan_index()
 
 def locked_finding(db, uid, revision):
     db.execute(text("BEGIN IMMEDIATE"))
+    return checked_finding(db, uid, revision)
+
+
+def checked_finding(db, uid, revision):
     link = db.get(ScanIndex, uid)
     if not link:
         raise HTTPException(404, "记录已删除，请刷新列表")
@@ -498,6 +502,27 @@ def locked_finding(db, uid, revision):
     if revision != digest([row.fields, scope]):
         raise HTTPException(409, "记录已被修改，请刷新后重试")
     return row
+
+
+class SelectedFinding(BaseModel):
+    uid: Annotated[int, Field(strict=True, gt=0, le=2**63-1)]
+    revision: str
+
+
+class FindingSelection(BaseModel):
+    items: list[SelectedFinding] = Field(min_length=1, max_length=500)
+
+
+@router.post("/items/bulk-delete")
+def delete_findings(selection: FindingSelection):
+    if len({item.uid for item in selection.items}) != len(selection.items):
+        raise HTTPException(422, "请勿重复选择记录")
+    with Session(engine) as db, db.begin():
+        db.execute(text("BEGIN IMMEDIATE"))
+        rows = [checked_finding(db, item.uid, item.revision) for item in selection.items]
+        for row in rows:
+            db.delete(row)
+    return {"deleted": len(rows)}
 
 
 class ScanEdit(BaseModel):
