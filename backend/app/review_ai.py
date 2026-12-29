@@ -16,7 +16,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 
 from .core import Base, engine, auth, Vulnerability
 from .review import Review
-from .ai_config import AISettings, Skill, ReviewSkillBinding, compose_skill_prompt, record_ai_call
+from .ai_config import AISettings, Skill, ReviewSkillBinding, compose_skill_prompt, record_ai_call, ai_content, ai_error, AIResponseError
 
 router=APIRouter(prefix="/api/v1/reviews/ai",dependencies=[Depends(auth)])
 CVE_PATTERN=re.compile(r"CVE-\d{4}-\d{4,}",re.I)
@@ -259,11 +259,11 @@ def _chat(cves,skill,model,key):
                   "messages":[{"role":"system","content":instruction},
                               {"role":"user","content":json.dumps(payload,ensure_ascii=False)}]})
         response.raise_for_status()
-    answer=response.json()["choices"][0]["message"]["content"]
+    answer=ai_content(response.json())
     parsed=json.loads(answer)
-    results=parsed.get("results")
+    results=parsed.get("results") if isinstance(parsed,dict) else None
     if not isinstance(results,list):
-        raise ValueError("AI 输出缺少 results 数组")
+        raise AIResponseError("AI 输出缺少 results 数组")
     mapping={}
     for entry in results:
         if isinstance(entry,dict) and isinstance(entry.get("cve_id"),str):
@@ -313,13 +313,24 @@ def _work(job_id,records,skill_info,model,key):
                 row["official_last_updated"]=(nvd_cache[code] or {}).get("last_updated","")
             _update(job_id,stage="批量调用 AI Skill")
             skill=type("SkillView",(),skill_info)()
+            info=dict(scene="人工审核 AI 研判",source="待人工审核",model=model,batch_id=job_id)
+            calls={row["id"]:record_ai_call(**info,cve=row["cve_id"]) for row in batch}
+            batch_error=""
             try:
                 mapping=_chat(batch,skill,model,key)
             except Exception as exc:
                 log.exception("Review AI batch failed")
                 mapping={}
-                failed+=len(batch)
+                batch_error=ai_error(exc)
                 _update(job_id,last_error="本批 AI 调用失败："+type(exc).__name__)
+            # Finalize every attempt before verification or review state changes can skip rows.
+            for row in batch:
+                code=row["cve_id"]
+                raw=mapping.get(code)
+                error=batch_error or ("模型未返回此 CVE 的结果" if raw is None else "")
+                if error:failed+=1
+                calls[row["id"]]=record_ai_call(**info,cve=code,call_id=calls[row["id"]],
+                    status="failed" if error else "success",error=error,result=raw or "")
             # Validate using official sources independently, not AI assertions.
             for row in batch:
                 raw=mapping.get(row["cve_id"])
@@ -327,6 +338,11 @@ def _work(job_id,records,skill_info,model,key):
                 # Only persist a date that was retrieved from NVD for this exact CVE.
                 # AI output is never sufficient proof of an update timestamp.
                 last_updated=(nvd_cache.get(row["cve_id"]) or {}).get("last_updated","")
+                if raw is not None and calls[row["id"]] is not None:
+                    record_ai_call(**info,cve=row["cve_id"],call_id=calls[row["id"]],
+                        status="unknown" if severity=="无法判断" else "success",
+                        result={"cve_id":row["cve_id"],"severity":severity,"evidence_url":url,
+                                "verification":verification,"last_updated":last_updated,"模型返回":raw})
                 if severity=="无法判断":unknown_count+=1
                 else:verified_count+=1
                 with Session(engine) as db:
@@ -353,13 +369,6 @@ def _work(job_id,records,skill_info,model,key):
                     if severity in ("严重","高危","中危","低危") and (vuln.severity or "").strip() in ("","未知"):
                         vuln.severity=severity
                     db.commit()
-                record_ai_call("人工审核 AI 研判",cve=row["cve_id"],
-                    source="待人工审核",model=model,
-                    status=("failed" if not mapping else ("success" if severity!="无法判断" else "unknown")),
-                    result={"cve_id":row["cve_id"],"severity":severity,
-                            "evidence_url":url,"verification":verification,
-                            "last_updated":last_updated},
-                    batch_id=job_id)
                 done+=1
                 _update(job_id,completed=done,verified=verified_count,unknown=unknown_count,failed=failed)
         _update(job_id,status="done",stage="处理完成",completed=done,verified=verified_count,unknown=unknown_count,failed=failed)
