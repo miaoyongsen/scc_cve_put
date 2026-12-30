@@ -296,3 +296,22 @@ def test_ignored_review_remains_in_audit_list(isolated_db):
     with pytest.raises(HTTPException) as error:
         review.approve(vid)
     assert error.value.status_code==409
+
+
+def test_review_search_includes_individual_keyword_tags(isolated_db):
+    import json
+    with Session(isolated_db) as db:
+        for key, tags in (("one", ["Linux kernel", "Linux", "中文组件", "A_B%"]), ("two", [])):
+            item = core.Vulnerability(key=key, title="Advisory", cve="", severity="未知",
+                                      source="test", content_type="vulnerability",
+                                      matched_keywords=json.dumps(tags))
+            db.add(item)
+            db.flush()
+            db.add(review.Review(vulnerability_id=item.id, status="pending", matched_keyword="缺少CVE"))
+        db.commit()
+    for term in (" linux ", "LINUX KERNEL", "中文", "_", "%"):
+        data = review.review_page(q=term)["data"]
+        assert data["total"] == 1
+        assert data["list"][0]["matched_keywords"][0] == "Linux kernel"
+    assert review.review_page(q="缺少CVE")["data"]["total"] == 2
+    assert review.review_page(q="linux", status="queued")["data"]["total"] == 0

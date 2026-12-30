@@ -102,8 +102,13 @@ def _review_query(status, ai_status, severity, ai_severity, q):
     if ai_severity!="all":filters.append(ReviewAIResult.severity==ai_severity)
     if q.strip():
         term=q.strip().lower()
-        filters.append(or_(*(func.lower(column).contains(term,autoescape=True) for column in (
-            Vulnerability.title,Vulnerability.cve,Review.matched_keyword,Vulnerability.source))))
+        # Review.matched_keyword is the review reason. The displayed tags are a JSON array.
+        tags = func.json_each(func.coalesce(func.nullif(Vulnerability.matched_keywords, ""), "[]")).table_valued("value")
+        keyword_match = (select(1).select_from(tags)
+                         .where(func.lower(tags.c.value).contains(term, autoescape=True)).exists())
+        columns = (Vulnerability.title, Vulnerability.cve, Review.matched_keyword, Vulnerability.source)
+        filters.append(or_(keyword_match, *(func.lower(column).contains(term, autoescape=True)
+                                            for column in columns)))
 
     def query(*columns):
         return (select(*columns).select_from(Review)

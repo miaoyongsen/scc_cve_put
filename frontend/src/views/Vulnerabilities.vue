@@ -211,7 +211,7 @@ function matchesReviewFilters(row){
   if(reviewStatusFilter.value!=='all'&&row.review_status!==reviewStatusFilter.value)return false
   if(reviewSeverityFilter.value!=='all'&&(row.severity||'未知')!==reviewSeverityFilter.value)return false
   const term=(reviewSearch.value||'').trim().toLowerCase()
-  return !term||[row.title,row.cve,row.matched_keyword,row.from].some(v=>String(v||'').toLowerCase().includes(term))
+  return !term||[row.title,row.cve,row.matched_keyword,row.from,...(Array.isArray(row.matched_keywords)?row.matched_keywords:[])].some(v=>String(v||'').toLowerCase().includes(term))
 }
 function patchReviewRows(updates,deletedIds=[],deletedCves=[]){
   const restore=captureReviewScroll()
