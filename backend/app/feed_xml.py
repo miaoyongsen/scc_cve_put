@@ -85,7 +85,7 @@ def _isolate(data, stats):
             hint = " " + cve[0].decode() if cve else ""
             stats["first_failure"] = "第 {} 条{}：{}".format(number, hint, reason)
         if skipped <= 3:
-            log.warning("Skipping feed record: %s raw=%r", reason, data[start:min(start+240, end)])
+            log.warning("Skipping feed record %d: %s", number, reason)
         kept.append(data[cursor:start])
         cursor = end
 

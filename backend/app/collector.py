@@ -14,7 +14,7 @@ import socket
 from datetime import datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlparse
-from .feed_xml import parse_feed
+from .feed_response import fetch_root
 
 import httpx
 from sqlalchemy import select, text
@@ -139,21 +139,10 @@ def read_feed(url, api_key="", header_name="Authorization", on_status=None, reco
     validate_url(url)
     # Redirects disabled; source URL is validated before any request.
     # For public exposure, enforce egress firewall rules as well.
-    max_feed_bytes=30_000_000  # 30 MB; annual feeds such as Microsoft MSRC can be large.
     with httpx.Client(timeout=httpx.Timeout(60.0,connect=15.0),follow_redirects=False,trust_env=False) as client:
         headers={"User-Agent":"SCC-CVE/0.1","Accept":"application/rss+xml, application/atom+xml, application/xml"}
         if api_key: headers[header_name]=api_key
-        chunks=[]
-        received=0
-        with client.stream("GET",url,headers=headers) as response:
-            if on_status:on_status(response.status_code)
-            response.raise_for_status()
-            for chunk in response.iter_bytes():
-                received+=len(chunk)
-                if received>max_feed_bytes:
-                    raise ValueError("Feed too large (30 MB limit)")
-                chunks.append(chunk)
-    root=parse_feed(b"".join(chunks), recovery if recovery is not None else {})
+        root=fetch_root(client,url,headers,api_key,on_status,recovery)
     if root.tag.lower().endswith("rss") or root.tag.lower()=="rss":
         entries=root.findall("./channel/item")
     elif root.tag=="{http://www.w3.org/2005/Atom}feed":
