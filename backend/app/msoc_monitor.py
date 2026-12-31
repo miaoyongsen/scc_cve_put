@@ -6,6 +6,8 @@ recent-window records are eligible for WeCom delivery.
 """
 import csv
 import io
+from ipaddress import IPv4Address
+from typing import Optional
 import json
 import logging
 import re
@@ -26,7 +28,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .core import Base, engine, auth
-from .msoc_log_format import classify_payload, invalid_payload_message, render_routed_delivery, split_markdown
+from .msoc_log_format import classify_payload, invalid_payload_message, log_summary, render_routed_delivery, split_markdown
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/msoc", dependencies=[Depends(auth)])
@@ -89,6 +91,7 @@ class MSOCDelivery(Base):
     source_month: Mapped[str] = mapped_column(String(6), nullable=False)
     source_id: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    ip_override: Mapped[str] = mapped_column(Text, nullable=True)
     received_at: Mapped[str] = mapped_column(String(50), default="")
     sent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -112,6 +115,9 @@ class MSOCManualPush(Base):
 
 
 Base.metadata.create_all(engine)
+if "ip_override" not in {col["name"] for col in inspect(engine).get_columns("msoc_delivery_records")}:
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE msoc_delivery_records ADD COLUMN ip_override TEXT"))
 if "message_template" not in {col["name"] for col in inspect(engine).get_columns("msoc_monitor_config")}:
     with engine.begin() as conn:
         conn.execute(text("ALTER TABLE msoc_monitor_config ADD COLUMN message_template TEXT"))
@@ -843,7 +849,11 @@ def list_months():
 
 
 def _delivery_dict(row):
+    summary = log_summary(row.content)
+    if row.ip_override is not None:
+        summary["involved_ips"] = json.loads(row.ip_override)
     return {
+        **summary,
         "id": row.id,
         "source_id": row.source_id,
         "source_month": row.source_month,
@@ -984,23 +994,41 @@ def manually_push_log(month: str, record_id: int):
         _manual_push_lock.release()
 
 
+class MSOCIPInput(BaseModel):
+    # null restores extraction, [] explicitly clears the list.
+    ips: Optional[list[IPv4Address]] = Field(...)
+
+
+@router.put("/logs/{month}/{record_id}/ips")
+def edit_log_ips(month: str, record_id: int, body: MSOCIPInput):
+    with Session(engine) as db:
+        row = _get_delivery(db, month, record_id)
+        row.ip_override = None if body.ips is None else json.dumps(list(dict.fromkeys(map(str, body.ips))))
+        db.commit()
+        return {"code": 0, "data": _delivery_dict(row)}
+
+
 @router.get("/logs/{month}/{record_id}")
 def get_log_detail(month: str, record_id: int):
+    with Session(engine) as db:
+        return {"code": 0, "data": _delivery_dict(_get_delivery(db, month, record_id))}
+
+
+def _get_delivery(db, month, record_id):
     if not re.fullmatch(r"20\d{4}", month):
         raise HTTPException(422, "月份格式应为 YYYYMM")
     config = _config()
     source_db = _canonical_db_path(config.db_path)
-    with Session(engine) as db:
-        row = db.scalar(
-            select(MSOCDelivery).where(
-                MSOCDelivery.id == record_id,
-                MSOCDelivery.source_db == source_db,
-                MSOCDelivery.source_month == month,
-            )
+    row = db.scalar(
+        select(MSOCDelivery).where(
+            MSOCDelivery.id == record_id,
+            MSOCDelivery.source_db == source_db,
+            MSOCDelivery.source_month == month,
         )
-        if row is None:
-            raise HTTPException(404, "MSOC 日志不存在")
-        return {"code": 0, "data": _delivery_dict(row)}
+    )
+    if row is None:
+        raise HTTPException(404, "MSOC 日志不存在")
+    return row
 
 
 @router.get("/receipt-logs/{request_id}/body")

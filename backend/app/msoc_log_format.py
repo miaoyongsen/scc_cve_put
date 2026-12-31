@@ -2,6 +2,7 @@
 import json
 import re
 from datetime import datetime
+from ipaddress import IPv4Address, IPv4Network
 
 ISM_BASE_URL = "https://msocism.ey.com.cn/NimsoftServiceDesk/servicedesk/sso/msocism.ey.com.cn?redirectUrl=/#ticket/"
 ALIASES = {
@@ -393,3 +394,47 @@ def split_markdown(content, limit=3800):
         start = cut
     return ["## MSOC 日志（%d/%d）\n\n%s" % (i, len(pieces), piece)
             for i, piece in enumerate(pieces, 1)]
+
+
+_PRIVATE_IP = re.compile(r"(?<![\d.])(?:10|172|192)(?:\.[0-9]{1,3}){3}(?!\d|\.\d)")
+_PRIVATE_NETS = tuple(IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+
+
+def _private_ips(body):
+    addresses = {}
+    for match in _PRIVATE_IP.finditer(body):
+        value = match.group()
+        try:
+            address = IPv4Address(value)
+        except ValueError:
+            continue
+        if any(address in network for network in _PRIVATE_NETS):
+            addresses[value] = None
+    return list(addresses)
+
+
+def log_summary(raw):
+    """Read the full description before the UI truncates it for display."""
+    try:
+        payload = json.loads(raw)
+    except (ValueError, RecursionError, TypeError):
+        payload = None
+    fields = payload if isinstance(payload, dict) else {}
+    parts = _vendor_parts(fields.get("logdata"))
+    closing = False
+    if parts:
+        priority, _, ticket, event, _, description = (part.strip() for part in parts)
+        closing = _is_close_body(description)
+        body = event if closing else description
+    else:
+        pairs, _ = _extract(raw)
+        values = {LABELS.get(_key(k)): _text(v).strip() for k, v in pairs if v is not None}
+        ticket = values.get("工单编号", "")
+        priority = values.get("告警等级", "")
+        content = fields.get("logdata", fields.get("disposal", raw))
+        body = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+    return {
+        "ticket": ticket, "severity": SEVERITY_LABELS.get(priority.casefold(), priority or "未知"),
+        "log_type": "关闭" if closing else "告警", "body": body,
+        "involved_ips": _private_ips(body),
+    }

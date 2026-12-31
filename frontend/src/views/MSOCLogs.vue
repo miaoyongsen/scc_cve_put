@@ -30,12 +30,28 @@
         :loading="loading"
         :pagination="false"
         :row-key="r=>r.id"
-        :scroll-x="1400"
+        :scroll-x="1190"
       />
       <n-space justify="end" style="margin-top:14px">
         <n-pagination v-model:page="page" :page-size="size" :item-count="total" show-quick-jumper @update:page="load"/>
       </n-space>
     </n-card>
+
+    <n-modal v-model:show="editing" preset="card" title="编辑涉及 IP" style="width:min(500px,96vw)"
+      :mask-closable="!saving" :closable="!saving" :close-on-esc="!saving">
+      <n-space vertical>
+        <n-text>工单编号 {{ editRow?.ticket || '—' }}</n-text>
+        <n-input v-model:value="ipText" type="textarea" :rows="6" placeholder="每行一个 IPv4 地址，也可用逗号或空格分隔" />
+        <n-text depth="3">留空保存可清除全部 IP。修改仅用于日志展示，不影响原文和推送。</n-text>
+        <n-space justify="space-between">
+          <n-button :disabled="saving" @click="saveIPs(true)">恢复自动提取</n-button>
+          <n-space>
+            <n-button :disabled="saving" @click="editing=false">取消</n-button>
+            <n-button type="primary" :loading="saving" @click="saveIPs(false)">保存</n-button>
+          </n-space>
+        </n-space>
+      </n-space>
+    </n-modal>
 
     <n-modal v-model:show="visible" preset="card" title="MSOC 日志详情" style="width:min(900px,96vw)">
       <n-descriptions bordered :column="2" label-placement="left" style="margin-bottom:14px">
@@ -60,7 +76,7 @@ import {ref,computed,h,onMounted} from 'vue'
 import axios from 'axios'
 import {
   NButton,NCard,NDataTable,NDescriptions,NDescriptionsItem,NGrid,NGridItem,
-  NInput,NModal,NPagination,NSelect,NSpace,NStatistic,NTag,NText,useMessage
+  NInput,NModal,NPopover,NPagination,NSelect,NSpace,NStatistic,NTag,NText,useMessage
 } from 'naive-ui'
 
 const msg=useMessage()
@@ -98,24 +114,61 @@ const rawContent=computed(()=>{
   try{return JSON.stringify(JSON.parse(raw),null,2)}catch{return raw}
 })
 
+const editing=ref(false)
+const saving=ref(false)
+const editRow=ref(null)
+const ipText=ref('')
+function editIPs(row){
+  editRow.value=row
+  ipText.value=row.involved_ips.join('\n')
+  editing.value=true
+}
+async function saveIPs(reset){
+  const row=editRow.value
+  const ips=reset?null:ipText.value.split(/[\s,，;；]+/).filter(Boolean)
+  saving.value=true
+  try{
+    const result=await api.put('/logs/'+row.source_month+'/'+row.id+'/ips',{ips})
+    row.involved_ips=result.data.data.involved_ips
+    editing.value=false
+    msg.success(reset?'已恢复自动提取':'涉及 IP 已保存')
+  }catch(e){
+    msg.error(e.response?.status===422?'请检查 IPv4 地址格式':e.response?.data?.detail||e.message)
+  }finally{
+    saving.value=false
+  }
+}
+const severityTags={'严重':'error','高危':'error','中危':'warning','低危':'success','信息级':'info'}
+function preview(row){
+  if(!row.body)return '—'
+  return h(NPopover,{trigger:'hover',placement:'top-start',scrollable:true,
+    style:{maxWidth:'min(680px,85vw)',maxHeight:'45vh',whiteSpace:'pre-wrap',overflowWrap:'anywhere'}
+  },{
+    trigger:()=>h('div',{class:'msoc-content-preview'},row.body),
+    default:()=>row.body
+  })
+}
 const columns=[
-  {title:'源记录 ID',key:'source_id',width:110},
-  {title:'接收时间',key:'received_at',width:200},
+  {title:'工单编号',key:'ticket',width:120,render:r=>r.ticket||'—'},
+  {title:'等级',key:'severity',width:82,render:r=>h(NTag,
+    {type:severityTags[r.severity]||'default',bordered:false},()=>r.severity)},
+  {title:'类型',key:'log_type',width:82,render:r=>h(NTag,
+    {type:r.log_type==='关闭'?'default':'info',bordered:false},()=>r.log_type)},
+  {title:'接收时间',key:'received_at',width:180,
+    render:r=>r.received_at?.replace('T',' ').slice(0,19)||'—'},
+  {title:'涉及 IP',key:'involved_ips',width:156,
+    render:r=>r.involved_ips.length?r.involved_ips.map(ip=>h('div',{key:ip},ip)):'—'},
+  {title:'正文',key:'body',minWidth:230,render:preview},
+  {title:'发送状态',key:'sent',width:98,
+    render:r=>h(NTag,{type:r.sent?'success':'warning',bordered:false},()=>r.sent?'已发送':'未发送')},
   {
-    title:'发送状态',key:'sent',width:110,
-    render:r=>h(NTag,{type:r.sent?'success':'warning',bordered:false},()=>r.sent?'已发送':'未发送')
-  },
-  {
-    title:'内容预览',key:'content',minWidth:750,
-    render:r=>h('div',{class:'msoc-content-preview'},r.content||'—')
-  },
-  {
-    title:'操作',key:'action',width:190,
-    render:r=>h(NSpace,{size:8,wrap:false},()=>[
-      h(NButton,{size:'small',type:'primary',onClick:()=>openDetail(r)},()=> '查看详情'),
+    title:'操作',key:'action',width:242,fixed:'right',
+    render:r=>h(NSpace,{size:6,wrap:false},()=>[
+      h(NButton,{size:'small',type:'primary',onClick:()=>openDetail(r)},()=> '详情'),
       h(NButton,{size:'small',type:'warning',loading:pushingId.value===r.id,
         disabled:pushingId.value!==null,
-        onClick:()=>manualPush(r)},()=> '手动推送')
+        onClick:()=>manualPush(r)},()=> '手动推送'),
+      h(NButton,{size:'small',onClick:()=>editIPs(r)},()=> '编辑 IP')
     ])
   }
 ]
@@ -197,6 +250,6 @@ onMounted(load)
 
 <style scoped>
 .page{max-width:1700px;margin:30px auto;padding:20px}
-.msoc-content-preview{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;line-height:1.55;max-height:none}
+:deep(.msoc-content-preview){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;line-height:1.55;max-height:3.1em;cursor:help}
 .raw{white-space:pre-wrap;overflow-wrap:anywhere;max-height:65vh;overflow:auto;background:#f5f7fa;padding:16px;border-radius:6px;font-size:13px}
 </style>
