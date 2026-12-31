@@ -383,3 +383,26 @@ def test_ip_journal_order_and_pagination():
     assert len(first["rows"]) == 20 and first["total"] == 22
     assert first["rows"][0]["changes"] == {"CPU": [["21"], ["22"]]}
     assert len(inv.ip_history(ip, 2)["rows"]) == 2
+
+
+def test_quick_export_limits_and_full_columns(monkeypatch):
+    app = FastAPI()
+    app.include_router(m.router)
+    client = TestClient(app)
+    url = "/api/v1/mde/inventory/quick-export"
+    assert client.post(url, json={"search":"hello"}).status_code == 401
+    client.headers["Authorization"] = "Bearer " + os.environ["API_TOKEN"]
+    upload("CN", *[server("srv"+str(i),"10.0.1."+str(i)) for i in range(1,101)])
+    upload("网络设备", {"city":"杭州","ip_address":"10.0.1.1","system name":"srv-fw"})
+    monkeypatch.setattr(m, "_hunting_query", lambda *_: pytest.fail("unexpected live query"))
+    assert client.post(url,json={"search":"  "}).status_code == 422
+    assert client.post(url,json={"search":"no-such-name"}).status_code == 204
+    result = client.post(url,json={"search":" SRV "})
+    assert result.status_code == 200
+    rows = list(load_workbook(BytesIO(result.content)).active.values)
+    assert len(rows) == 101 and len(rows[0]) == 69
+    assert list(rows[0]) == list(inv.LABELS.values())
+    assert any("杭州" in row and None in row for row in rows[1:])
+    upload("网络设备", {"city":"杭州","ip_address":"10.0.2.1","system name":"srv-fw"})
+    assert client.post(url,json={"search":"srv"}).status_code == 413
+    assert inv.listing(keyword="srv")["total"] == 101

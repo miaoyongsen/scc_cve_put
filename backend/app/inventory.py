@@ -1125,3 +1125,23 @@ def listing(
         else:
             rows = (dict(zip([x[0] for x in cur.description], r)) for r in cur)
         return {"rows": list(rows), "total": total}
+
+
+class QuickExport(BaseModel):
+    search: str
+
+
+@router.post("/quick-export")
+def quick_export(body: QuickExport):
+    """Authenticated internal export. Count and rows come from one local snapshot."""
+    keyword = body.search.strip()
+    if not keyword:
+        raise HTTPException(422, "请输入查询内容")
+    result = listing(keyword=keyword, size=100)
+    if result["total"] > 100:
+        raise HTTPException(413, "匹配结果超过 100 条，请缩小查询范围")
+    if not result["total"]:
+        return Response(status_code=204)
+    response = excel(result["rows"], LABELS)
+    response.headers["Cache-Control"] = "no-store"
+    return response
