@@ -384,6 +384,7 @@ _asset_write_lock = Lock()
 
 
 class AssetTypeRuleIn(BaseModel):
+    skip_dr: bool = False
     name: str = Field(min_length=1, max_length=100)
     pattern: str = Field(min_length=1, max_length=512)
     field: str = Field(default="DeviceName", max_length=64)
@@ -470,7 +471,7 @@ def save_asset_config(body: AssetQueryConfigIn):
     # Saving KQL/rules never executes it or invalidates a successful snapshot.
     query = body.query.strip()
     rules = None if body.rules is None else [
-        {"name": rule.name.strip(), "pattern": rule.pattern, "field": rule.field} for rule in body.rules
+        {"name": rule.name.strip(), "pattern": rule.pattern, "field": rule.field, **({"skip_dr": True} if rule.skip_dr else {})} for rule in body.rules
     ]
     compiled = _compile_asset_rules(rules) if rules is not None else None
     with _asset_write_lock, Session(engine) as db:
@@ -479,7 +480,10 @@ def save_asset_config(body: AssetQueryConfigIn):
         if config is None:
             config = MDEAssetQueryConfig(id=1)
             db.add(config)
-        config.query = query
+        if "query" in body.model_fields_set:
+            config.query = query
+        else:
+            query = config.query or ""
         rule_config = db.get(MDEAssetTypeRules, 1)
         if rules is not None:
             if rule_config is None:
@@ -490,7 +494,7 @@ def save_asset_config(body: AssetQueryConfigIn):
             if cache is not None:
                 rows = _classify_asset_rows(json.loads(cache.rows_json), compiled)
                 cache.rows_json = json.dumps(rows, ensure_ascii=False)
-                # Keep the MDE snapshot timestamp; classification does not retrieve data.
+            inventory.rebuild(inventory.bootstrap(db), rules)
         else:
             rules = _saved_asset_rules(rule_config)
         db.commit()
@@ -762,6 +766,7 @@ def refresh_assets():
         # Only replace the cache after the complete query and validation succeed.
         with _asset_write_lock, Session(engine) as db:
             _begin_asset_write(db)
+            inventory.bootstrap(db)
             # Load the latest rules after the remote query returns, so a rule save
             # during the MDE request cannot be overwritten by stale classifications.
             rule_config = db.get(MDEAssetTypeRules, 1)
@@ -773,7 +778,12 @@ def refresh_assets():
                 db.add(cache)
             cache.rows_json = json.dumps(rows, ensure_ascii=False)
             cache.updated_at = updated_at
+            inventory.sync(db, "MDE", rows, updated_at, rules)
             db.commit()
         return {"code": 0, "data": {"total": len(rows), "updated_at": updated_at}}
     finally:
         _asset_refresh_lock.release()
+
+
+from . import inventory
+router.include_router(inventory.router)

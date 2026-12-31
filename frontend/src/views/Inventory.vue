@@ -1,0 +1,175 @@
+<template>
+  <main class="inventory">
+    <header><h2>{{titles[view]}}</h2>
+      <n-space v-if="!mde">
+        <n-button @click="load()" :loading="busy">刷新</n-button>
+        <n-button v-if="assets||raw" @click="download" :disabled="busy||!total">导出 Excel</n-button>
+      </n-space>
+    </header>
+    <template v-if="raw">
+      <n-tabs v-model:value="source" type="line">
+        <n-tab v-for="s in sources" :name="s" :key="s">{{s}}</n-tab>
+      </n-tabs>
+      <section>
+        <n-space align="center">
+          <strong>{{source}}</strong><span>最近更新 {{last?.stamp || '尚未更新'}}</span>
+          <n-tag v-for="(count,k) in last?.stats" :key="k" :bordered="false">{{k}} {{count}}</n-tag>
+        </n-space>
+        <template v-if="!mde">
+          <p>读取首个工作表，第一行为表头。全量导入后，缺失的记录将标记为该来源下线。</p>
+          <input ref="picker" hidden type="file" accept=".xlsx,.xls" @change="upload">
+          <n-button type="primary" :loading="uploading" @click="picker.click()">全量导入 Excel</n-button>
+        </template>
+      </section>
+      <MDEAssets v-if="mde" @updated="load()"/>
+    </template>
+    <section v-if="!mde">
+      <n-space v-if="assets" class="filters">
+        <n-select v-for="(options,k) in choices" :key="k" v-model:value="filters[k]"
+          multiple clearable filterable :placeholder="labels[k]" :options="options.map(value=>({value,label:value}))"
+          style="width:180px" :max-tag-count="1"/>
+        <n-input v-model:value="filters.project" clearable placeholder="项目" style="width:180px"/>
+        <n-input v-model:value="filters.owner" clearable placeholder="负责人" style="width:180px"/>
+        <n-date-picker v-model:formatted-value="filters.range" type="datetimerange" clearable
+          value-format="yyyy-MM-dd HH:mm:ss" start-placeholder="更新开始" end-placeholder="更新结束"/>
+      </n-space>
+      <n-space align="center" class="filters">
+        <n-input v-model:value="keyword" clearable @keyup.enter="search" style="width:min(370px,68vw)"
+          :placeholder="assets?'搜索名称、当前或历史 IP、域名、账号等':'搜索本列表'"/>
+        <n-button type="primary" @click="search">查询</n-button>
+        <n-button @click="reset">重置</n-button>
+        <span>共 {{total}} 条</span>
+      </n-space>
+      <n-space v-if="pending" align="center" class="filters">
+        <span>已选 {{selected.length}} 条</span>
+        <n-popconfirm positive-text="确认" negative-text="取消" v-for="action in ['DR切换','DR回切','普通变更']" :key="action" @positive-click="decide(action)">
+          <template #trigger><n-button :disabled="!selected.length||busy">{{action}}</n-button></template>
+          确认将所选 {{selected.length}} 条记录标为「{{action}}」？
+        </n-popconfirm>
+        <small>当前 IP 已更新。可暂不处理，同一设备请先确认较早的变更。</small>
+      </n-space>
+      <n-alert v-if="error" type="error">{{error}}</n-alert>
+      <n-data-table :columns="columns" :data="rows" :row-key="r=>raw?r._rid:r.id"
+        v-model:checked-row-keys="selected" :loading="busy" size="small" striped
+        :scroll-x="columns.reduce((n,c)=>n+c.width,0)" :max-height="'59vh'"/>
+      <n-pagination v-model:page="page" :page-size="size" :item-count="total" show-size-picker
+        :page-sizes="[20,50,100,200,500]" @update:page="p=>load(p)" @update:page-size="s=>{size=s;search()}"/>
+    </section>
+    <n-drawer v-model:show="show" width="min(760px,96vw)">
+      <n-drawer-content :title="detailTitle" closable>
+        <template v-if="detail">
+          <h3>IP 变更历史</h3>
+          <p v-if="!detail.ips.length">暂无变更</p>
+          <p v-for="(item,i) in detail.ips" :key="i">{{item[0]}} · {{item[1]}} · {{item[2]}} → {{item[3]}} · {{item[4]}}</p>
+          <div v-for="r in detail.rows" :key="r.source+r.stamp">
+            <h3>{{r.source}} · {{r.active?'在册':'已下线'}} · {{r.stamp}}</h3>
+            <dl><template v-for="(v,k) in r.raw" :key="k"><dt>{{k}}</dt><dd>{{display(v)}}</dd></template></dl>
+          </div>
+        </template>
+        <dl v-else><template v-for="(v,k) in changes" :key="k"><dt>{{k}}</dt><dd>{{display(v[0])}} → {{display(v[1])}}</dd></template></dl>
+      </n-drawer-content>
+    </n-drawer>
+  </main>
+</template>
+<script setup>
+import {computed,ref,watch,h} from 'vue'
+import {NAlert,NButton,NDataTable,NDatePicker,NDrawer,NDrawerContent,NInput,NPagination,NPopconfirm,NSelect,NSpace,NTab,NTabs,NTag,useMessage} from 'naive-ui'
+import MDEAssets from './MDEAssets.vue'
+import {api,metadata} from '../inventoryApi'
+const props=defineProps({view:String})
+const msg=useMessage(), titles={assets:'统一资产列表',pending:'IP 变更确认',events:'资产变更记录',raw:'数据来源管理'}
+const assets=computed(()=>props.view==='assets'), raw=computed(()=>props.view==='raw'), pending=computed(()=>props.view==='pending')
+const sources=['MDE','CN','Global','网络设备','FQDN'],source=ref('MDE'),mde=computed(()=>raw.value&&source.value==='MDE')
+const info=ref({}),last=computed(()=>info.value.sources?.[source.value])
+const filters=ref({}),keyword=ref(''),page=ref(1),size=ref(20),total=ref(0),rows=ref([]),selected=ref([])
+const busy=ref(false),error=ref(''),picker=ref(),uploading=ref(false)
+const detail=ref(),changes=ref({}),show=ref(false),detailTitle=ref('')
+const labels={id:'ID',name:'设备名称 / 服务',category:'资产类型',ips:'IP 地址',region:'区域',project:'项目',os:'操作系统',owner:'应用负责人',ops:'运维负责人',manager:'应用管理负责人',login:'登录账号',sources:'数据来源',status:'资产状态',dr:'DR 状态',production:'原生产 IP',stamp:'更新时间',team:'团队',ports:'端口'}
+const choices=computed(()=>({category:info.value.options?.category||[],sources,region:info.value.options?.region||[],status:['在线','关机','下线'],dr:['正常','灾备中','待确认']}))
+const display=v=>Array.isArray(v)?v.join(', '):v==null||v===''?'—':String(v)
+const err=e=>typeof e.response?.data?.detail==='string'?e.response.data.detail:e.message
+const columns=computed(()=>{
+  const fields=assets.value?labels:raw.value?Object.fromEntries(Object.keys(rows.value[0]||{}).filter(k=>k!=='_rid').map(k=>[k,k])):
+    {id:'ID',name:'设备名称',source:'数据来源',kind:'变更类型',before_ip:'原 IP',after_ip:'新 IP',stamp:'发现时间',decision:'处理结果',decided:'确认时间'}
+  const cols=Object.entries(fields).filter(([k])=>!pending.value||!['decision','decided','kind'].includes(k)).map(([key,title])=>({
+    key,title,width:key==='id'?85:key==='name'?235:190,resizable:true,minWidth:70,ellipsis:{tooltip:true},
+    render:r=>!raw.value&&key==='name'&&r.conflict?'⚠ 同名冲突 · '+display(r[key]):display(r[key])
+  }))
+  if(pending.value)cols.unshift({type:'selection',width:48,fixed:'left'})
+  if(!raw.value&&!pending.value)cols.push({key:'action',title:'操作',fixed:'right',width:86,render:r=>
+    assets.value||r.changes!=='{}'?h(NButton,{text:true,type:'primary',onClick:()=>inspect(r)},()=>assets.value?'详情':'查看变更'):'—'})
+  return cols
+})
+async function inspect(r){
+  try{
+    detailTitle.value=(r.name||'未命名')+' · #'+r.id
+    detail.value=assets.value?(await api.get('/detail/'+r.id)).data:null
+    changes.value=JSON.parse(r.changes||'{}')
+    show.value=true
+  }catch(e){msg.error(err(e))}
+}
+let seq=0,applied={}
+async function load(p=page.value){
+  const request=++seq
+  selected.value=[];busy.value=true;error.value=''
+  try{
+    const [meta,res]=await Promise.all([metadata(),mde.value?null:api.get('/list',{params:{...applied,page:p,size:size.value}})])
+    if(request!==seq)return
+    info.value=meta
+    if(res){rows.value=res.data.rows;total.value=res.data.total;page.value=p}
+  }catch(e){if(request===seq){error.value=err(e);rows.value=[];total.value=0;msg.error(error.value)}}
+  finally{if(request===seq)busy.value=false}
+}
+function search(){
+  applied={view:props.view,source:source.value,keyword:keyword.value,filters:JSON.stringify(filters.value)}
+  return load(1)
+}
+function reset(){
+  filters.value={};keyword.value='';show.value=false;rows.value=[];total.value=0
+  return search()
+}
+watch([()=>props.view,source],()=>{size.value=20;reset()},{immediate:true})
+async function upload(e){
+  const file=e.target.files[0], target=source.value
+  e.target.value=''
+  if(!file||!window.confirm('确认用 '+file.name+' 全量更新 '+target+'？缺失记录将标记下线。'))return
+  uploading.value=true
+  try{
+    const data=new FormData()
+    data.append('file',file)
+    await api.post('/import/'+target,data)
+    msg.success(target+' 导入成功')
+    await reset()
+  }catch(e){msg.error(err(e),{duration:7000})}
+  finally{uploading.value=false}
+}
+async function decide(action){
+  busy.value=true
+  try{
+    await api.post('/confirm',{action,ids:selected.value})
+    msg.success('确认成功')
+    await search()
+  }catch(e){msg.error(err(e))}
+  finally{busy.value=false}
+}
+async function download(){
+  try{
+    const res=await api.get('/list',{params:{...applied,export:true},responseType:'blob'})
+    const a=document.createElement('a')
+    a.href=URL.createObjectURL(res.data);a.download=(raw.value?source.value:titles[props.view])+'.xlsx'
+    a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
+  }catch(e){msg.error(err(e))}
+}
+</script>
+<style scoped>
+.inventory{padding:18px;min-width:0;color:#23354a}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h2{margin:0;font-size:21px}
+section{padding:18px;background:white;border:1px solid #e1e8ee;border-radius:10px;margin:16px 0}
+.filters{margin-bottom:14px}
+.n-pagination{margin-top:16px;overflow:auto}
+dl{display:grid;grid-template-columns:34% 1fr;overflow-wrap:anywhere}
+dt,dd{margin:0;padding:8px;border-bottom:1px solid #e7edf3}
+dt{background:#f2f6fa}
+small,p{color:#65758a}
+</style>

@@ -1,0 +1,149 @@
+import json
+import os
+from io import BytesIO
+
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+from openpyxl import Workbook, load_workbook
+from sqlalchemy import create_engine
+
+os.environ.setdefault("API_TOKEN", "test-only")
+from app import core, mde_query as m
+from app import inventory as inv
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    engine = create_engine("sqlite:///" + str(tmp_path / "inventory.db"))
+    core.Base.metadata.create_all(engine)
+    monkeypatch.setattr(m, "engine", engine)
+    yield
+    engine.dispose()
+
+
+def upload(source, *rows):
+    wb = Workbook()
+    ws = wb.active
+    fields = list(dict.fromkeys(inv.HEADERS[source] + [k for row in rows for k in row]))
+    ws.append(fields)
+    for row in rows:
+        ws.append([row.get(k) for k in fields])
+    buf = BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return inv.upload(source, inv.UploadFile(buf))
+
+
+def server(name, ip, **kwargs):
+    return dict(Instance_Name=name, Private_IP=ip, Project="APS", **kwargs)
+
+
+def refresh(monkeypatch, ip):
+    m.save_asset_config(m.AssetQueryConfigIn(query="DeviceInfo"))
+    monkeypatch.setattr(
+        m,
+        "_hunting_query",
+        lambda q: dict(
+            schema=[dict(name=k) for k in m.ASSET_FIELDS],
+            rows=[
+                dict(
+                    DeviceName="Src01.example", DeviceId="1", IPAddresses=[ip], OSPlatform="WindowsServer"
+                )
+            ],
+        ),
+    )
+    m.refresh_assets()
+
+
+def confirm(action):
+    ids = [r["id"] for r in inv.listing(view="pending")["rows"]]
+    inv.confirm(inv.Decision(ids=ids, action=action))
+
+
+def test_fusion_dr_return_and_search(monkeypatch):
+    refresh(monkeypatch, "10.0.0.1")
+    aid = inv.listing()["rows"][0]["id"]
+    upload("CN", server(" SRC01 ", "10.0.0.2"))
+    refresh(monkeypatch, "10.0.0.3")
+    assert inv.meta()["pending"] == 0
+    assert inv.listing()["rows"][0]["ips"] == "10.0.0.2, 10.0.0.3"
+    for _ in range(2):
+        upload("CN", server("src01", "10.0.0.4"))
+    assert inv.meta()["pending"] == 1
+    assert inv.listing(keyword="10.0.0.2")["rows"][0]["id"] == aid
+    confirm("DR切换")
+    assert inv.listing()["rows"][0]["production"] == "10.0.0.2"
+    upload("CN", server("SRC01", "10.0.0.2"))
+    confirm("DR回切")
+    assert inv.listing()["rows"][0]["dr"] == "正常"
+    assert len(inv.detail(aid)["ips"]) == 3
+    assert len(inv.detail(aid)["rows"]) == 2
+    upload("CN", server("other", "10.0.0.5"))
+    assert inv.listing(keyword="src01")["rows"][0]["status"] == "在线"
+
+
+def test_sources_exemption_offline_restore_and_export(monkeypatch):
+    refresh(monkeypatch, "10.0.0.1")
+    m.save_asset_config(m.AssetQueryConfigIn(rules=[dict(name="PC", pattern="^src", skip_dr=True)]))
+    assert m.get_asset_config()["data"]["query"] == "DeviceInfo"
+    upload("Global", server("src02", "10.0.0.2", Function_Group="SCCTW", state="stopped"))
+    upload("Global", server("src02", "10.0.0.7", Function_Group="SCCTW", state="stopped"))
+    upload("网络设备", {"city": "杭州", "system name": "FW01", "ip_address": "192.168.1.1"})
+    upload("FQDN", {"fqdn/ip": "example.org", "port1": 443, "port10": 80})
+    assert inv.meta()["pending"] == 0
+    assert inv.listing()["total"] == 4
+    assert inv.listing(keyword="example.org")["rows"][0]["ports"] == "443,80"
+    f = json.dumps(dict(sources=["Global"], region=["TW"], category=["PC"], status=["关机"]))
+    assert inv.listing(filters=f)["total"] == 1
+    assert len(list(load_workbook(BytesIO(inv.listing(filters=f, export=True).body)).active.values)) == 2
+    with pytest.raises(HTTPException):
+        upload("Global")
+    assert inv.listing(filters=f)["total"] == 1
+    assert upload("Global", server("other", "10.0.0.9"))["下线"] == 1
+    assert inv.listing(keyword="src02")["rows"][0]["status"] == "下线"
+    assert upload("Global", server("src02", "10.0.0.7"))["恢复"] == 1
+
+
+def test_conflict_unnamed_and_atomic_bulk(monkeypatch):
+    refresh(monkeypatch, "10.0.0.1")
+    for i in (2, 3):
+        upload(
+            "CN",
+            server("SRC01", "10.0.1." + str(i), Operation_System="Linux"),
+            server("srv", "10.0.2." + str(i)),
+            server("", "10.0.3.2"),
+        )
+    assert inv.listing()["total"] == 4
+    assert inv.meta()["pending"] == 2
+    with pytest.raises(HTTPException):
+        confirm("DR回切")
+    assert inv.meta()["pending"] == 2
+    confirm("普通变更")
+    assert inv.meta()["pending"] == 0
+
+
+def test_auth_and_default_page():
+    app = FastAPI()
+    app.include_router(m.router)
+    client = TestClient(app)
+    url = "/api/v1/mde/inventory/list"
+    assert client.get(url).status_code == 401
+    upload("CN", *[server("s" + str(i), "10.0.0." + str(i)) for i in range(25)])
+    data = client.get(url, headers={"Authorization": "Bearer " + os.environ["API_TOKEN"]}).json()
+    assert data["total"] == 25 and len(data["rows"]) == 20
+
+
+def test_duplicates_keep_separate_ids_and_no_reclassify_on_confirm(monkeypatch):
+    a = server("shared", "10.0.0.1")
+    b = server("shared", "10.0.0.2")
+    upload("CN", a)
+    upload("CN", a, b)
+    assert inv.listing()["total"] == 2
+    upload("CN", b)
+    assert inv.listing()["total"] == 2
+    upload("CN", server("shared", "10.0.0.3"))
+    assert inv.meta()["pending"] == 1
+    monkeypatch.setattr(m, "_compile_asset_rules", lambda rules: pytest.fail("unexpected classification"))
+    confirm("普通变更")
+    assert inv.meta()["pending"] == 0

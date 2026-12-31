@@ -1,7 +1,7 @@
 <template>
   <div class="page">
     <n-space justify="space-between" align="center" style="margin-bottom:14px">
-      <h2>资产梳理</h2>
+      <h2>MDE 资产缓存</h2>
       <n-space>
         <n-button @click="$router.push('/mde-settings')">MDE 系统配置</n-button>
         <n-button type="primary" :loading="refreshing" :disabled="loading || !configured" @click="refresh">更新缓存</n-button>
@@ -14,7 +14,7 @@
         <n-text>缓存更新时间（北京时间）：{{updatedAt || '尚未更新'}}</n-text>
       </n-space>
       <n-alert v-if="!configured && !loading" type="warning" style="margin-bottom:12px">请先在 MDE 系统配置中保存资产梳理 KQL。</n-alert>
-      <n-alert v-if="classificationPending" type="info" style="margin-bottom:12px">旧版本缓存尚未保存资产类型，请在 MDE 系统配置中保存一次资产梳理规则，无需重新拉取 MDE 数据。</n-alert>
+      <n-alert v-if="classificationPending" type="info" style="margin-bottom:12px">旧版本缓存尚未保存资产类型，请在 资产类型正则匹配规则页面保存一次规则，无需重新拉取 MDE 数据。</n-alert>
       <n-alert v-if="error" type="error" style="margin-bottom:12px">{{error}}</n-alert>
       <div class="asset-filters">
         <div v-for="item in filterFields" :key="item.key" class="filter-field">
@@ -46,6 +46,7 @@
   </div>
 </template>
 <script setup>
+const emit=defineEmits(['updated'])
 import { ref, h, onMounted } from 'vue'
 import axios from 'axios'
 import { NAlert, NButton, NCard, NDataTable, NDatePicker, NEmpty, NInput, NPagination, NSelect, NSpace, NStatistic, NTag, NText, useMessage } from 'naive-ui'
@@ -173,6 +174,7 @@ async function refresh(){
     const d=(await http.post('/assets/refresh')).data.data
     page.value=1
     await Promise.all([load(),loadOptions()])
+    emit('updated')
     msg.success('资产缓存已更新，共 '+d.total+' 台')
   }catch(e){error.value=err(e)+'；上次成功的缓存不会被覆盖。'}
   finally{refreshing.value=false}

@@ -13,7 +13,7 @@
                 <span>{{ group.label }}</span><span class="chevron" :class="{ rotated: expanded[group.key] }" aria-hidden="true">›</span>
               </button>
               <div v-show="expanded[group.key]" class="submenu">
-                <router-link v-for="child in group.children" :key="child.path" :to="child.path" @click="closeOnMobile">{{ child.label }}</router-link>
+                <router-link v-for="child in group.children" :key="child.path" :to="child.path" @click="closeOnMobile">{{ child.label }}<b v-if="child.path==='/inventory/pending' && pendingCount" class="pending">{{pendingCount}}</b></router-link>
               </div>
             </section>
           </nav>
@@ -34,7 +34,11 @@ import { ref, reactive, computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { NConfigProvider, NMessageProvider } from 'naive-ui'
 
+import {metadata,pendingCount} from './inventoryApi'
 const route = useRoute()
+watch(()=>route.path==='/login',login=>{
+  if(!login && localStorage.getItem('token')) metadata().catch(()=>{})
+},{immediate:true})
 const groups = [
   { key: 'cve', label: 'CVE情报', children: [
     { label: '漏洞监控', path: '/vulnerabilities' },
@@ -53,7 +57,13 @@ const groups = [
     { label: 'MDE系统配置', path: '/mde-settings' },
     { label: 'MDE高级查询', path: '/mde-hunting' },
     { label: 'MDE CVE查询', path: '/mde-cve-lookup' },
-    { label: '资产梳理', path: '/mde-assets' }
+  ] },
+  { key: 'inventory', label: '资产梳理', children: [
+    { label: '统一资产列表', path: '/inventory/assets' },
+    { label: 'IP 变更确认', path: '/inventory/pending' },
+    { label: '资产变更记录', path: '/inventory/events' },
+    { label: '数据来源管理', path: '/inventory/raw' },
+    { label: '资产类型正则匹配规则', path: '/inventory/rules' }
   ] },
   { key: 'msoc', label: 'MSOC推送', children: [
     { label: 'MSOC日志', path: '/msoc-logs' },
@@ -107,6 +117,7 @@ html,body,#app{margin:0;min-height:100%;width:100%}
 .brand{height:62px;flex-shrink:0;padding:0 17px 0 22px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #314158}
 .brand strong{font-size:20px;letter-spacing:.5px;color:#fff}
 .sidebar nav{padding:15px 12px 24px}
+.sidebar .pending{float:right;background:#c55322;color:white;border-radius:12px;padding:0 7px}
 .menu-parent{display:flex;align-items:center;justify-content:space-between;box-sizing:border-box;width:100%;padding:12px 13px;border:0;border-radius:6px;background:transparent;color:#dce7f4;font:inherit;font-weight:600;font-size:14px;text-decoration:none;text-align:left;cursor:pointer}
 .menu-parent:hover,.submenu a:hover{background:#243a55;color:#fff}
 .menu-parent.group-active{color:#85caff}

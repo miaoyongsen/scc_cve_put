@@ -1,0 +1,684 @@
+"""Transactional source snapshots, searchable assets and IP decisions for SQLite."""
+
+import json
+import re
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
+from io import BytesIO
+from ipaddress import ip_address
+from zipfile import ZipFile
+
+from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi.responses import Response
+from openpyxl import Workbook, load_workbook
+from openpyxl.cell import WriteOnlyCell
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+router = APIRouter(prefix="/inventory")
+
+from . import mde_query as mde
+
+CLOUD = ("CN", "Global")
+SOURCES = (*CLOUD, "MDE", "网络设备", "FQDN")
+HEADERS = {
+    "CN": ["CSP", "Location", "Instance_Name", "Private_IP", "Project", "Function_Group", "state"],
+    "网络设备": ["city", "ip_address", "system name"],
+    "FQDN": ["region", "team", "owner", "fqdn/ip", "port1"],
+}
+HEADERS["Global"] = HEADERS["CN"] + ["SID"]
+
+
+def now():
+    return datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def dump(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def init(db):
+    # Never use executescript here, since it implicitly commits the caller's transaction.
+    con = db.connection().connection
+    for statement in (
+        "CREATE TABLE IF NOT EXISTS inv_sync(source TEXT PRIMARY KEY, stamp TEXT, stats TEXT)",
+        """CREATE TABLE IF NOT EXISTS inv_row(
+        id INTEGER PRIMARY KEY, source TEXT, identity TEXT, name TEXT, ips TEXT, raw TEXT,
+        active INTEGER, stamp TEXT, aid INTEGER, UNIQUE(source,identity))""",
+        """CREATE TABLE IF NOT EXISTS inv_asset(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, summary TEXT, searchable TEXT, stamp TEXT)""",
+        """CREATE TABLE IF NOT EXISTS inv_event(
+        id INTEGER PRIMARY KEY, rid INTEGER, source TEXT, name TEXT, stamp TEXT,
+        kind TEXT, before_ip TEXT, after_ip TEXT, changes TEXT, decision TEXT, decided TEXT)""",
+        "CREATE INDEX IF NOT EXISTS inv_by_row ON inv_event(rid,id)",
+        "CREATE INDEX IF NOT EXISTS inv_by_asset ON inv_row(aid)",
+        "CREATE INDEX IF NOT EXISTS inv_pending ON inv_event(decision,id)",
+    ):
+        con.execute(statement)
+    return con
+
+
+def clean(value):
+    return "" if value is None else str(value).strip()
+
+
+def read_excel(source, data):
+    if len(data) > 32 * 1024**2:
+        raise HTTPException(413, "Excel 文件不能超过 32 MB")
+    if source not in HEADERS:
+        raise HTTPException(422, "请选择 Excel 数据源")
+    try:
+        if data.startswith(b"\xd0\xcf"):
+            import xlrd
+
+            sheet = xlrd.open_workbook(file_contents=data).sheet_by_index(0)
+            values = (sheet.row_values(i) for i in range(sheet.nrows))
+        else:
+            with ZipFile(BytesIO(data)) as z:
+                if sum(f.file_size for f in z.infolist()) > 160 * 1024**2:
+                    raise ValueError("工作簿过大")
+            book = load_workbook(BytesIO(data), read_only=True, data_only=True)
+            values = iter(book.worksheets[0].values)
+        headers = [clean(h) for h in next(values)]
+        fields = [h for h in headers if h]
+        missing = set(HEADERS[source]) - set(fields)
+        if missing or len(set(fields)) != len(fields):
+            raise ValueError("表头重复或缺少 " + "、".join(sorted(missing)))
+        if source == "CN" and "SID" in fields:
+            raise ValueError("含 SID 的表请导入 Global")
+        rows = []
+        for n, cells in enumerate(values, 2):
+            row = {
+                h: clean(int(v) if isinstance(v, float) and v.is_integer() else v)
+                for h, v in zip(headers, cells)
+                if h
+            }
+            if not any(row.values()):
+                continue
+            if source in CLOUD:
+                name, addr = row["Instance_Name"], row["Private_IP"]
+            elif source == "网络设备":
+                name, addr = row["system name"], row["ip_address"]
+            else:
+                name, addr = row["fqdn/ip"], ""
+                if not name:
+                    raise ValueError(f"第 {n} 行缺少域名或 IP")
+            if not name and not addr:
+                raise ValueError(f"第 {n} 行缺少名称和地址")
+            if addr:
+                addresses(addr, strict=True)
+            rows.append(row)
+        if not rows:
+            raise ValueError("空表不能覆盖已有资产")
+        return rows
+    except Exception as exc:
+        raise HTTPException(422, f"导入失败，原数据保留。请检查首个工作表及表头。{exc}") from exc
+
+
+def ports(row):
+    result = set()
+    for i in range(1, 11):
+        for v in re.split(r"[,;，；\s]+", row.get(f"port{i}", "")):
+            if v:
+                result.add(v)
+    return ",".join(sorted(result))
+
+
+def addresses(value, strict=False):
+    result = set()
+    for item in mde._asset_match_values(value):
+        for token in re.split(r"[,;，；\s]+", item):
+            if not token:
+                continue
+            try:
+                result.add(str(ip_address(token)))
+            except ValueError:
+                if strict:
+                    raise ValueError("无效 IP " + token)
+    return ", ".join(sorted(result))
+
+
+def normalized(source, row):
+    if source in CLOUD:
+        name, ip = row.get("Instance_Name"), row.get("Private_IP")
+    elif source == "MDE":
+        name, ip = clean(row.get("DeviceName")).split(".")[0], row.get("IPAddresses")
+    elif source == "网络设备":
+        name, ip = row.get("system name"), row.get("ip_address")
+    else:
+        name = ip = row["fqdn/ip"]
+    return clean(name).lower(), addresses(ip)
+
+
+def identity_hint(source, row, ips):
+    if source == "MDE":
+        return clean(row.get("DeviceId")).lower()
+    if source == "FQDN":
+        return dump([row["region"], row["team"], row["owner"]])
+    return dump([row.get("city"), row.get("Location"), row.get("VPC"), ips])
+
+
+def event(con, rid, source, name, stamp, kind, old="", new="", changes=None, decision=""):
+    con.execute(
+        "INSERT INTO inv_event VALUES(NULL,?,?,?,?,?,?,?,?,?,?)",
+        (rid, source, name, stamp, kind, old, new, dump(changes or {}), decision, ""),
+    )
+
+
+def sync(db, source, rows, stamp, rules):
+    con = init(db)
+    previous = {
+        key: (rid, raw, ips, active)
+        for key, rid, raw, ips, active in con.execute(
+            "SELECT identity,id,raw,ips,active FROM inv_row WHERE source=?", (source,)
+        )
+    }
+    items = [(*normalized(source, row), row) for row in rows]
+    names = Counter(name for name, _, _ in items)
+    services = Counter((name, ports(row)) for name, _, row in items) if source == "FQDN" else {}
+    stats = dict.fromkeys(["新增", "变更", "恢复", "下线", "未变化"], 0)
+    stats["总数"] = len(rows)
+    # Resolve a repeated name by a source-specific identifier only. Never use
+    # an IP across different names, even if a previous address was reassigned.
+    known = defaultdict(list)
+    for old_key, (_, raw, ips, active) in previous.items():
+        old = json.loads(raw)
+        old_name, _ = normalized(source, old)
+        base = dump([old_name, ports(old) if source == "FQDN" else ""])
+        known[base].append((old_key, identity_hint(source, old, ips), active))
+    seen = set()
+    changed_ips = []
+    for name, ips, row in items:
+        base = dump([name, ports(row) if source == "FQDN" else ""])
+        hint = identity_hint(source, row, ips)
+        repeated = (services[name, ports(row)] if source == "FQDN" else names[name]) > 1
+        choices = [(k, h, live) for k, h, live in known[base] if k not in seen]
+        exact = [k for k, h, _ in choices if h == hint]
+        live = [k for k, _, active in choices if active]
+        key = None
+        if exact:
+            key = exact[0]
+        elif name and not repeated:
+            if len(live) == 1:
+                key = live[0]
+            elif len(choices) == 1:
+                key = choices[0][0]
+        if key is None:
+            key = base if name and not repeated else dump([base, hint])
+            index = 0
+            while key in seen or key in previous:
+                index += 1
+                key = dump([base, hint, index])
+        seen.add(key)
+        rid, raw, old_ip, active = previous.pop(key, (None, "{}", "", False))
+        before = json.loads(raw)
+        changes = {
+            k: [before.get(k), row.get(k)]
+            for k in before.keys() | row.keys()
+            if k != "AssetType" and before.get(k) != row.get(k)
+        }
+        kind = "新增" if not rid else "恢复" if not active else "变更" if changes else "未变化"
+        stats[kind] += 1
+        if rid:
+            con.execute(
+                "UPDATE inv_row SET raw=?,ips=?,active=1,stamp=? WHERE id=?", (dump(row), ips, stamp, rid)
+            )
+        else:
+            rid = con.execute(
+                "INSERT INTO inv_row VALUES(NULL,?,?,?,?,?,1,?,NULL)",
+                (source, key, name, ips, dump(row), stamp),
+            ).lastrowid
+        if kind != "未变化":
+            event(con, rid, source, name, stamp, kind, old_ip, ips, changes if before else {})
+        if rid and before and old_ip != ips:
+            changed_ips.append((rid, name, old_ip, ips, bool(active and old_ip and ips)))
+    for rid, raw, ips, active in previous.values():
+        if active:
+            stats["下线"] += 1
+            con.execute("UPDATE inv_row SET active=0,stamp=? WHERE id=?", (stamp, rid))
+            event(con, rid, source, normalized(source, json.loads(raw))[0], stamp, "下线", ips)
+    con.execute("INSERT OR REPLACE INTO inv_sync VALUES(?,?,?)", (source, stamp, dump(stats)))
+    rebuild(con, rules, source, stamp, changed_ips)
+    return stats
+
+
+def compatible(cloud, endpoint):
+    os = cloud.get("Operating_System") or cloud.get("Operation_System") or ""
+    platform = clean(endpoint.get("OSPlatform")).lower()
+    if os and platform:
+        if ("win" in os.lower()) != platform.startswith("win"):
+            return False
+    a, b = cloud.get("Function_Group"), endpoint.get("MachineGroup")
+    return not (a in ("SCCHK", "SCCTW") and b in ("SCCHK", "SCCTW") and a != b)
+
+
+def groups(con):
+    by_name = defaultdict(list)
+    for rid, src, name, ips, raw, active, stamp, aid in con.execute(
+        "SELECT id,source,name,ips,raw,active,stamp,aid FROM inv_row ORDER BY id"
+    ):
+        record = dict(
+            rid=rid, src=src, name=name, ips=ips, raw=json.loads(raw), active=active, stamp=stamp, aid=aid
+        )
+        if not name or src in ("网络设备", "FQDN"):
+            yield [record]
+        else:
+            by_name[name].append(record)
+    for records in by_name.values():
+        records.sort(key=lambda r: SOURCES.index(r["src"]))
+        live = [r for r in records if r["active"]]
+        # Only one cloud server and one compatible MDE device may share an ID.
+        if (
+            len(live) == 2
+            and live[0]["src"] in CLOUD
+            and live[1]["src"] == "MDE"
+            and compatible(live[0]["raw"], live[1]["raw"])
+        ):
+            yield live
+            records = [r for r in records if not r["active"]]
+        elif len(live) > 1:
+            for r in live:
+                r["conflict"] = True
+                yield [r]
+            records = [r for r in records if not r["active"]]
+        # A missing source stays attached when another source is still present.
+        remaining = defaultdict(list)
+        for r in records:
+            remaining[r["aid"] or -r["rid"]].append(r)
+        yield from remaining.values()
+
+
+def summary(records, compiled, rules):
+    live = [r for r in records if r["active"]]
+    current = live or records
+    primary = current[0]
+    src, name, row = primary["src"], primary["name"], primary["raw"]
+    endpoint = next((r["raw"] for r in current if r["src"] == "MDE"), {})
+    os = row.get("Operating_System") or row.get("Operation_System") or endpoint.get("OSPlatform")
+    ips = list(dict.fromkeys(ip for r in current for ip in r["ips"].split(", ") if ip))
+    fields = dict(
+        endpoint,
+        DeviceName=[name, endpoint.get("DeviceName")],
+        IPAddresses=ips,
+        OSPlatform=[os, endpoint.get("OSPlatform")],
+        MachineGroup=[row.get("Function_Group"), endpoint.get("MachineGroup")],
+    )
+    category = {"FQDN": "应用服务", "网络设备": "网络设备"}.get(src, "未分类")
+    exempt = False
+    for rule, (label, field, pattern) in zip(rules, compiled):
+        if any(pattern.search(x) for x in mde._asset_match_values(fields.get(field))):
+            category, exempt = label, rule.get("skip_dr", False)
+    region = row.get("region") or row.get("city") or ""
+    if src == "CN":
+        region = "CN"
+    if src == "Global":
+        region = {"SCCHK": "HK", "SCCTW": "TW"}.get(row.get("Function_Group"), "Global")
+    return dict(
+        name=name,
+        category=category,
+        ips=", ".join(ips),
+        primary=primary["ips"],
+        region=region,
+        project=row.get("Project"),
+        os=os,
+        owner=row.get("Application_Owner") or row.get("owner"),
+        ops=row.get("Operation_Management"),
+        manager=row.get("Application_Management"),
+        team=row.get("team"),
+        ports=ports(row) if src == "FQDN" else "",
+        login=endpoint.get("LoginName"),
+        sources=[r["src"] for r in current],
+        status="下线" if not live else "关机" if clean(row.get("state")).lower() == "stopped" else "在线",
+        conflict=any(r.get("conflict") for r in records),
+        exempt=exempt,
+        stamp=max(r["stamp"] for r in records),
+    )
+
+
+def rebuild(con, rules, source=None, stamp=None, changed_ips=()):
+    compiled = mde._compile_asset_rules(rules)
+    used = set()
+    pending = {x[0]: x[1:] for x in changed_ips}
+    updates, links = [], []
+    decisions = {}
+    for rid, decision, old in con.execute(
+        "SELECT rid,decision,before_ip FROM inv_event WHERE decision IN ('DR切换','DR回切','待确认') ORDER BY id"
+    ):
+        state = decisions.setdefault(rid, {})
+        if decision == "待确认":
+            state["pending"] = True
+        else:
+            state["production"] = old if decision == "DR切换" else ""
+    for records in groups(con):
+        aid = next((r["aid"] for r in records if r["aid"] and r["aid"] not in used), None)
+        if not aid:
+            aid = con.execute("INSERT INTO inv_asset DEFAULT VALUES").lastrowid
+        used.add(aid)
+        data = summary(records, compiled, rules)
+        data.update(dr="正常", production="")
+        for r in records:
+            rid = r["rid"]
+            if r["aid"] != aid:
+                links.append((aid, rid))
+            state = decisions.get(rid, {})
+            if rid in pending:
+                name, old, new, eligible = pending[rid]
+                notify = eligible and name and not data["exempt"] and source != "FQDN"
+                if source == "MDE" and any(x["src"] in CLOUD for x in records):
+                    notify = False
+                event(
+                    con,
+                    rid,
+                    source,
+                    name,
+                    stamp,
+                    "IP变更",
+                    old,
+                    new,
+                    decision="待确认" if notify else "仅记录",
+                )
+                if notify:
+                    state["pending"] = True
+            if state.get("production"):
+                data["production"] = state["production"]
+            if state.get("pending"):
+                data["dr"] = "待确认"
+        if data["production"] and data["dr"] != "待确认":
+            data["dr"] = "灾备中"
+        raw = dump(data)
+        search = raw + " " + " ".join(dump(r["raw"]) for r in records)
+        updates.append((raw, search.lower(), data["stamp"], aid))
+    con.executemany("UPDATE inv_row SET aid=? WHERE id=?", links)
+    con.executemany("UPDATE inv_asset SET summary=?,searchable=?,stamp=? WHERE id=?", updates)
+    con.execute("DELETE FROM inv_asset WHERE NOT EXISTS (SELECT 1 FROM inv_row WHERE aid=inv_asset.id)")
+
+
+def bootstrap(db):
+    con = init(db)
+    if not con.execute("SELECT 1 FROM inv_sync WHERE source='MDE'").fetchone():
+        cache = db.get(mde.MDEAssetCache, 1)
+        if cache and cache.updated_at:
+            sync(
+                db,
+                "MDE",
+                json.loads(cache.rows_json),
+                cache.updated_at,
+                mde._saved_asset_rules(db.get(mde.MDEAssetTypeRules, 1)),
+            )
+    return con
+
+
+def ready(db):
+    con = db.connection().connection
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name='inv_sync'").fetchone():
+        with mde._asset_write_lock:
+            mde._begin_asset_write(db)
+            bootstrap(db)
+            db.commit()
+    return db.connection().connection
+
+
+@router.post("/import/{source}")
+def upload(source: str, file: UploadFile = File(...)):
+    rows = read_excel(source, file.file.read(32 * 1024**2 + 1))
+    with mde._asset_write_lock, Session(mde.engine) as db:
+        mde._begin_asset_write(db)
+        bootstrap(db)
+        rules = mde._saved_asset_rules(db.get(mde.MDEAssetTypeRules, 1))
+        stats = sync(db, source, rows, now(), rules)
+        db.commit()
+    return stats
+
+
+class Decision(BaseModel):
+    ids: list[int]
+    action: str
+
+
+@router.post("/confirm")
+def confirm(body: Decision):
+    if body.action not in ("DR切换", "DR回切", "普通变更") or not 1 <= len(body.ids) <= 500:
+        raise HTTPException(422, "请选择 1 至 500 条记录及有效操作")
+    with mde._asset_write_lock, Session(mde.engine) as db:
+        mde._begin_asset_write(db)
+        con = bootstrap(db)
+        stamp = now()
+        affected = set()
+        for eid in sorted(set(body.ids)):
+            row = con.execute(
+                "SELECT rid,name FROM inv_event WHERE id=? AND decision='待确认'", (eid,)
+            ).fetchone()
+            if not row:
+                raise HTTPException(409, "变更已处理，请刷新")
+            rid, name = row
+            affected.add(con.execute("SELECT aid FROM inv_row WHERE id=?", (rid,)).fetchone()[0])
+            if con.execute(
+                "SELECT 1 FROM inv_event WHERE rid=? AND id<? AND decision='待确认'", (rid, eid)
+            ).fetchone():
+                raise HTTPException(409, name + " 请先处理较早的变更")
+            last = con.execute(
+                "SELECT decision FROM inv_event WHERE rid=? AND decision IN ('DR切换','DR回切') ORDER BY id DESC LIMIT 1",
+                (rid,),
+            ).fetchone()
+            in_dr = last and last[0] == "DR切换"
+            if (body.action == "DR切换" and in_dr) or (body.action == "DR回切" and not in_dr):
+                raise HTTPException(409, name + " 当前灾备状态与所选操作不符")
+            con.execute("UPDATE inv_event SET decision=?,decided=? WHERE id=?", (body.action, stamp, eid))
+        # A decision changes only DR state. Do not re-run regex rules or
+        # rewrite unrelated assets while the SQLite writer is held.
+        for aid in affected:
+            raw, search = con.execute(
+                "SELECT summary,searchable FROM inv_asset WHERE id=?", (aid,)
+            ).fetchone()
+            data = json.loads(raw)
+            pending = False
+            production = {}
+            for rid, decision, old in con.execute(
+                """
+                SELECT e.rid,decision,before_ip FROM inv_event e JOIN inv_row r ON r.id=e.rid
+                WHERE r.aid=? AND e.kind='IP变更' ORDER BY e.id""",
+                (aid,),
+            ):
+                if decision == "待确认":
+                    pending = True
+                elif decision == "DR切换":
+                    production[rid] = old
+                elif decision == "DR回切":
+                    production.pop(rid, None)
+            data["production"] = next(iter(production.values()), "")
+            data["dr"] = "待确认" if pending else "灾备中" if production else "正常"
+            updated = dump(data)
+            con.execute(
+                "UPDATE inv_asset SET summary=?,searchable=? WHERE id=?",
+                (updated, updated.lower() + search[len(raw.lower()) :], aid),
+            )
+        db.commit()
+    return {"count": len(set(body.ids))}
+
+
+@router.get("/meta")
+def meta():
+    with Session(mde.engine) as db:
+        con = ready(db)
+        return {
+            "pending": con.execute("SELECT count(*) FROM inv_event WHERE decision='待确认'").fetchone()[
+                0
+            ],
+            "sources": {
+                s: dict(stamp=t, stats=json.loads(v)) for s, t, v in con.execute("SELECT * FROM inv_sync")
+            },
+            "options": {
+                k: [
+                    r[0]
+                    for r in con.execute(
+                        f"SELECT DISTINCT json_extract(summary,'$.{k}') AS val FROM inv_asset WHERE val!='' ORDER BY val"
+                    )
+                ]
+                for k in ("category", "region")
+            },
+        }
+
+
+@router.get("/detail/{aid}")
+def detail(aid: int):
+    with Session(mde.engine) as db:
+        con = ready(db)
+        rows = [
+            dict(source=s, active=bool(a), stamp=t, raw=json.loads(v))
+            for s, a, t, v in con.execute(
+                "SELECT source,active,stamp,raw FROM inv_row WHERE aid=?", (aid,)
+            )
+        ]
+        ips = list(
+            con.execute(
+                """SELECT e.stamp,e.source,before_ip,after_ip,decision FROM inv_event e
+            JOIN inv_row r ON e.rid=r.id WHERE aid=? AND kind='IP变更' ORDER BY e.id DESC""",
+                (aid,),
+            )
+        )
+        return {"rows": rows, "ips": ips}
+
+
+LABELS = dict(
+    id="ID",
+    name="设备名称 / 服务",
+    category="资产类型",
+    ips="IP 地址",
+    primary="主 IP",
+    region="区域",
+    project="项目",
+    os="操作系统",
+    owner="应用负责人",
+    ops="运维负责人",
+    manager="应用管理负责人",
+    team="团队",
+    ports="端口",
+    login="登录账号",
+    sources="数据来源",
+    status="资产状态",
+    dr="DR 状态",
+    production="原生产 IP",
+    stamp="更新时间",
+    conflict="同名冲突",
+    exempt="免 DR 提醒",
+)
+
+
+def excel(rows, columns):
+    book = Workbook(write_only=True)
+    ws = book.create_sheet("资产")
+
+    def append(values):
+        cells = []
+        for value in values:
+            cell = WriteOnlyCell(ws, value=dump(value) if isinstance(value, (list, dict)) else value)
+            if cell.data_type == "f":
+                cell.data_type = "s"
+            cells.append(cell)
+        ws.append(cells)
+
+    append(columns.values())
+    for row in rows:
+        append(row.get(k) for k in columns)
+    out = BytesIO()
+    book.save(out)
+    return Response(
+        out.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=inventory.xlsx"},
+    )
+
+
+@router.get("/list")
+def listing(
+    view: str = "assets",
+    source: str = "",
+    keyword: str = "",
+    filters: str = "{}",
+    page: int = 1,
+    size: int = 20,
+    export: bool = False,
+):
+    try:
+        f = json.loads(filters)
+        if not isinstance(f, dict):
+            raise ValueError()
+    except ValueError:
+        raise HTTPException(422, "筛选条件无效")
+    where, args = ["1"], []
+
+    def add(sql, *params):
+        where.append(sql)
+        args.extend(params)
+
+    keyword = keyword.strip().lower()
+    if view == "assets":
+        table, fields = "inv_asset", "id,summary"
+        if keyword:
+            add(
+                """(instr(searchable,?) OR cast(id AS TEXT)=? OR id IN (
+            SELECT aid FROM inv_event e JOIN inv_row r ON r.id=e.rid
+            WHERE kind='IP变更' AND (instr(before_ip,?) OR instr(after_ip,?))))""",
+                keyword,
+                keyword,
+                keyword,
+                keyword,
+            )
+        for k in ("category", "region", "status", "dr"):
+            if f.get(k):
+                add(f"json_extract(summary,'$.{k}') IN (SELECT value FROM json_each(?))", dump(f[k]))
+        if f.get("sources"):
+            add(
+                "EXISTS(SELECT 1 FROM json_each(summary,'$.sources') WHERE value IN (SELECT value FROM json_each(?)))",
+                dump(f["sources"]),
+            )
+        if f.get("owner"):
+            add(
+                "instr(lower(coalesce(json_extract(summary,'$.owner'),'')||' '||coalesce(json_extract(summary,'$.ops'),'')||' '||coalesce(json_extract(summary,'$.manager'),'')),?)",
+                f["owner"].lower(),
+            )
+        if f.get("project"):
+            add("instr(lower(json_extract(summary,'$.project')),?)", f["project"].lower())
+        if f.get("range"):
+            add("stamp BETWEEN ? AND ?", *f["range"])
+    elif view == "raw" and source in SOURCES:
+        table, fields = "inv_row", "id,raw"
+        add("source=? AND active=1", source)
+        if keyword:
+            add("instr(lower(raw),?)", keyword)
+    elif view in ("pending", "events"):
+        table, fields = "inv_event", "*"
+        if view == "pending":
+            add("decision='待确认'")
+        if keyword:
+            add(
+                "instr(lower(name||' '||source||' '||kind||' '||before_ip||' '||after_ip||' '||changes||' '||decision),?)",
+                keyword,
+            )
+    else:
+        raise HTTPException(422, "无效列表")
+    query = " FROM " + table + " WHERE " + " AND ".join(where)
+    with Session(mde.engine) as db:
+        con = ready(db)
+        total = con.execute("SELECT count(*)" + query, args).fetchone()[0]
+        query += " ORDER BY id DESC"
+        if not export:
+            size = max(1, min(500, size))
+            query += " LIMIT ? OFFSET ?"
+            args.extend([size, max(0, page - 1) * size])
+        cur = con.execute("SELECT " + fields + query, args)
+        if view in ("assets", "raw"):
+            rows = (
+                dict(json.loads(raw), **{("id" if view == "assets" else "_rid"): rid}) for rid, raw in cur
+            )
+            if export:
+                columns = LABELS
+                if view == "raw":
+                    sample = con.execute(
+                        "SELECT raw FROM inv_row WHERE source=? AND active=1 LIMIT 1", (source,)
+                    ).fetchone()
+                    columns = {k: k for k in json.loads(sample[0])} if sample else {}
+                return excel(rows, columns)
+        else:
+            rows = (dict(zip([x[0] for x in cur.description], r)) for r in cur)
+        return {"rows": list(rows), "total": total}
