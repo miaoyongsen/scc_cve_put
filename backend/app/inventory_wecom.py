@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from . import inventory, mde_query as mde, notifications
 
 router = APIRouter(prefix="/wecom")
+MOBILE_LIMIT = 10
 WEBHOOK = re.compile(r"https://qyapi\.weixin\.qq\.com/cgi-bin/webhook/send\?key=[a-zA-Z0-9_-]{1,256}")
 
 
@@ -97,17 +98,17 @@ def display(value):
     return text.translate(str.maketrans("<>[]*\\`", "＜＞［］＊＼｀"))
 
 
-def prepare(body):
+def prepare(body, *, limit=100):
     keyword = body.search.strip()
     if not keyword:
         raise HTTPException(422, "请填写查询内容")
     url = destination()
-    result = inventory.listing(keyword=keyword, size=100)
+    result = inventory.listing(keyword=keyword, size=limit)
     count = result["total"]
     if not count:
         raise HTTPException(404, "未查询到相关资产")
-    if count > 100:
-        raise HTTPException(413, "匹配结果超过 100 条，请缩小查询范围")
+    if count > limit:
+        raise HTTPException(413, f"匹配结果超过 {limit} 条，请缩小查询范围")
     lines = ["**SCC 资产查询**", f"查询内容：{display(keyword)}", f"匹配数量：{count} 条"]
     for i, row in enumerate(result["rows"], 1):
         lines += ["", f"**资产 {i} / {count}**"]
@@ -138,7 +139,7 @@ def send(body: BotQuery):
 def mobile_notification(body: BotQuery):
     """Send to the saved bot only. No asset fields or destination leave SCC."""
     try:
-        url, content = prepare(body)
+        url, content = prepare(body, limit=MOBILE_LIMIT)
     except HTTPException as exc:
         if exc.status_code == 404:
             return {"sent": False, "total": 0}

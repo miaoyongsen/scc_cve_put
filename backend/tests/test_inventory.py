@@ -460,14 +460,18 @@ def test_mobile_bot_response_is_receipt_only(monkeypatch):
     bot.save(bot.BotConfig(url=key))
     sent = []
     monkeypatch.setattr(bot.notifications, "send_wecom_markdown", lambda text, url: sent.append((text,url)) or True)
-    upload("CN", *[server("srv"+str(i),"10.0.1."+str(i),Application_Owner="研发" if i<=2 else "其他")
-                   for i in range(1,102)])
+    upload("CN", *[server(("srvlimit" if i <= 10 else "srv")+str(i),"10.0.1."+str(i),Application_Owner="研发" if i<=2 else "其他")
+                   for i in range(1,12)])
     assert client.post(url, json={"search": "  "}).status_code == 422
-    assert client.post(url, json={"search": "srv"}).status_code == 413
+    over = client.post(url, json={"search": "srv", "size": 999})
+    assert over.status_code == 413 and "10 条" in over.json()["detail"]
+    assert not sent
     assert client.post(url, json={"search": "none"}).json() == {"sent": False, "total": 0}
     assert not sent
     assert client.post(url, json=payload).json() == {"sent": True, "total": 2}
     assert len(sent) == 1 and sent[0][1] == key
-    assert "srv1" in sent[0][0] and "srv2" in sent[0][0]
+    assert "srvlimit1" in sent[0][0] and "srvlimit2" in sent[0][0]
+    assert client.post(url, json={"search":"limit"}).json() == {"sent": True, "total": 10}
+    assert len(sent) == 2 and "资产 10 / 10" in sent[-1][0]
     monkeypatch.setattr(bot.notifications, "send_wecom_markdown", lambda *a, **kw: False)
     assert client.post(url, json=payload).status_code == 502
