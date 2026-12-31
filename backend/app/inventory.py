@@ -57,6 +57,7 @@ def init(db):
         "CREATE INDEX IF NOT EXISTS inv_pending ON inv_event(decision,id)",
     ):
         con.execute(statement)
+    ensure_ip_history(con)
     return con
 
 
@@ -429,6 +430,7 @@ def rebuild(con, rules, source=None, stamp=None, changed_ips=()):
     con.execute("DELETE FROM inv_asset WHERE NOT EXISTS (SELECT 1 FROM inv_row WHERE aid=inv_asset.id)")
 
     index_ips(con)
+    save_ip_changes(con, stamp or now(), source or "资产规则", moves=changed_ips)
 
 
 def index_ips(con):
@@ -539,7 +541,12 @@ def bootstrap(db):
 
 def ready(db):
     con = db.connection().connection
-    if not con.execute("SELECT 1 FROM sqlite_master WHERE name='inv_ip_index'").fetchone():
+    if (
+        con.execute(
+            "SELECT count(*) FROM sqlite_master WHERE name IN ('inv_ip_index','inv_ip_delta')"
+        ).fetchone()[0]
+        != 2
+    ):
         with mde._asset_write_lock:
             mde._begin_asset_write(db)
             index_ips(bootstrap(db))
@@ -610,11 +617,14 @@ def confirm(body: Decision):
             con.execute("UPDATE inv_event SET decision=?,decided=? WHERE id=?", (body.action, stamp, eid))
         # A decision changes only DR state. Do not re-run regex rules or
         # rewrite unrelated assets while the SQLite writer is held.
+        affected_ips = {}
         for aid in affected:
             raw, search = con.execute(
                 "SELECT summary,searchable FROM inv_asset WHERE id=?", (aid,)
             ).fetchone()
             data = json.loads(raw)
+            if data["status"] != "下线":
+                affected_ips[aid] = data["ips"]
             pending = False
             production = {}
             for rid, decision, old in con.execute(
@@ -636,6 +646,8 @@ def confirm(body: Decision):
                 "UPDATE inv_asset SET summary=?,searchable=? WHERE id=?",
                 (updated, updated.lower() + search[len(raw.lower()) :], aid),
             )
+        if affected_ips:
+            save_ip_changes(con, stamp, body.action, affected_ips)
         db.commit()
     return {"count": len(set(body.ids))}
 
@@ -809,6 +821,155 @@ def wide_rows(con, cursor):
         yield from rows.values()
 
 
+def current_ip_values(con, only=None):
+    """Build comparable values from the same cached fields used by the unified list."""
+    grouped = defaultdict(list)
+    query = "SELECT id,summary FROM inv_asset WHERE json_extract(summary,'$.status')!='下线'"
+    if only is not None:
+        # DR confirmation only affects the selected addresses and their peers.
+        query += " AND id IN (SELECT value FROM json_each(?))"
+        ids, addresses_to_update = set(only[0]), only[1]
+        ids.update(
+            row[0]
+            for row in con.execute(
+                "SELECT aid FROM inv_ip_index WHERE bucket IN (SELECT value FROM json_each(?))",
+                (dump(list(addresses_to_update)),),
+            )
+        )
+        cursor = con.execute(query, (dump(list(ids)),))
+    else:
+        cursor = con.execute(query)
+    for record in wide_rows(con, cursor):
+        for address in record["ips"].split(", "):
+            if address and (only is None or address in addresses_to_update):
+                grouped[address].append(record)
+    for address, records in grouped.items():
+        result = {}
+        for record in records:
+            for key, value in record.items():
+                if key in ("id", "stamp", "ips") or key not in LABELS or value is None or value == "":
+                    continue
+                if key == "ports":
+                    value = value.split(",")
+                elif key == "cloud_Private_IP":
+                    value = addresses(value).split(", ")
+                elif key.startswith("mde_") or key == "login":
+                    value = mde._asset_match_values(value)
+                for item in value if isinstance(value, list) else [value]:
+                    if item is not None and item != "":
+                        result.setdefault(key, set()).add(str(item))
+        yield address, {k: sorted(values) for k, values in result.items()}
+
+
+def ensure_ip_history(con):
+    if con.execute("SELECT 1 FROM sqlite_master WHERE name='inv_ip_delta'").fetchone():
+        return
+    con.execute("CREATE TABLE inv_ip_current(ip TEXT PRIMARY KEY, fields TEXT NOT NULL)")
+    con.execute(
+        """CREATE TABLE inv_ip_delta(
+        id INTEGER PRIMARY KEY, ip TEXT NOT NULL, stamp TEXT NOT NULL, source TEXT NOT NULL, changes TEXT NOT NULL)"""
+    )
+    con.execute("CREATE INDEX inv_ip_timeline ON inv_ip_delta(ip,id DESC)")
+    # Seed from the local snapshot before the first write on an upgraded database.
+    con.executemany(
+        "INSERT INTO inv_ip_current VALUES(?,?)",
+        ((ip, dump(fields)) for ip, fields in current_ip_values(con)),
+    )
+
+
+def save_ip_changes(con, stamp, source, only=None, moves=()):
+    """Save the current comparison state separately from the sparse journal."""
+    if only is None:
+        previous = dict(con.execute("SELECT ip,fields FROM inv_ip_current"))
+    else:
+        targets = {ip for ips in only.values() for ip in ips.split(", ") if ip}
+        only = (set(only), targets)
+        previous = dict(
+            con.execute(
+                "SELECT ip,fields FROM inv_ip_current WHERE ip IN (SELECT value FROM json_each(?))",
+                (dump(list(targets)),),
+            )
+        )
+    updates, deltas = [], {}
+    for ip, fields in current_ip_values(con, only):
+        raw = previous.pop(ip, None)
+        encoded = dump(fields)
+        if raw == encoded:
+            continue
+        if raw is not None:
+            old = json.loads(raw)
+            changes = {
+                key: [old.get(key, []), fields.get(key, [])]
+                for key in LABELS
+                if old.get(key) != fields.get(key)
+            }
+            if not changes:
+                continue
+            deltas[ip] = changes
+        updates.append((ip, encoded))
+    for ip, raw in previous.items():
+        old = json.loads(raw)
+        if old.get("status") != ["下线"]:
+            deltas[ip] = {"status": [old.get("status", []), ["下线"]]}
+            old["status"] = ["下线"]
+            updates.append((ip, dump(old)))
+    # Record address moves on both sides, even when the new IP has no baseline.
+    for rid, name, old, new, _ in moves:
+        before, after = set(old.split(", ")), set(new.split(", "))
+        for ip in (before ^ after) - {""}:
+            delta = deltas.setdefault(ip, {})
+            key = f"IP 地址 · {name or rid}"
+            if key in delta:
+                key += f" (#{rid})"
+            delta[key] = [sorted(before - {""}), sorted(after - {""})]
+    con.executemany("INSERT OR REPLACE INTO inv_ip_current VALUES(?,?)", updates)
+    con.executemany(
+        "INSERT INTO inv_ip_delta(ip,stamp,source,changes) VALUES(?,?,?,?)",
+        ((ip, stamp, source, dump(changes)) for ip, changes in deltas.items()),
+    )
+
+
+@router.get("/ip-history")
+def ip_history(ip: str, page: int = 1):
+    try:
+        ip = str(ip_address(ip.strip()))
+    except ValueError:
+        raise HTTPException(422, "请输入有效 IP")
+    with Session(mde.engine) as db:
+        con = ready(db)
+        total = con.execute("SELECT count(*) FROM inv_ip_delta WHERE ip=?", (ip,)).fetchone()[0]
+        result = []
+        for eid, stamp, source, raw in con.execute(
+            "SELECT id,stamp,source,changes FROM inv_ip_delta WHERE ip=? ORDER BY id DESC LIMIT 20 OFFSET ?",
+            (ip, max(0, page - 1) * 20),
+        ):
+            changes = json.loads(raw)
+            # Coalesce mirrored raw and unified fields only when both changed identically.
+            for raw_key, key in (
+                ("cloud_Application_Owner", "owner"),
+                ("service_owner", "owner"),
+                ("cloud_Operating_System", "os"),
+                ("mde_OSPlatform", "os"),
+                ("mde_AssetType", "category"),
+                ("net_city", "region"),
+                ("service_region", "region"),
+                ("cloud_Private_IP", "primary"),
+                ("net_ip_address", "primary"),
+                ("mde_IPAddresses", "primary"),
+            ):
+                if key in changes and changes.get(raw_key) == changes[key]:
+                    del changes[raw_key]
+            result.append(
+                dict(
+                    id=eid,
+                    stamp=stamp,
+                    source=source,
+                    changes={LABELS.get(k, k): v for k, v in changes.items()},
+                )
+            )
+        return {"total": total, "rows": result}
+
+
 def excel(rows, columns):
     book = Workbook(write_only=True)
     ws = book.create_sheet("资产")
@@ -922,10 +1083,14 @@ def listing(
             else:
                 # Avoid returning every shared address of a multi-homed member
                 # for an exact lookup. Unrelated historical hits remain searchable.
-                add("""(bucket=? OR bucket NOT IN (
+                add(
+                    """(bucket=? OR bucket NOT IN (
                     SELECT other.bucket FROM inv_ip_index other JOIN inv_ip_index hit
                     ON hit.aid=other.aid WHERE hit.bucket=?
-                ))""", address, address)
+                ))""",
+                    address,
+                    address,
+                )
     query = " FROM " + table + " WHERE " + " AND ".join(where)
     with Session(mde.engine) as db:
         con = ready(db)

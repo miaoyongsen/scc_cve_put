@@ -332,3 +332,54 @@ def test_shared_ip_no_transitive_merge_and_upgrade(monkeypatch):
     assert "beta" not in groups["10.1.2.3"]["name"]
     assert "alpha" not in groups["10.1.2.4"]["name"]
     assert len(inv.listing(size=1, page=4)["rows"]) == 1
+
+
+def test_ip_journal_only_deltas_on_shared_address():
+    ip = "10.1.2.3"
+
+    def snapshot(owner, cpu):
+        upload("CN", server("srv", ip, Application_Owner=owner, CPU=cpu))
+
+    snapshot("A", 4)
+    assert inv.ip_history(ip)["total"] == 0
+    snapshot("A", 4)
+    assert inv.ip_history(ip)["total"] == 0
+    upload("网络设备", {"city": "杭州", "system name": "fw", "ip_address": ip})
+    snapshot("B", 4)
+    snapshot("B", 4)
+    log = inv.ip_history(ip)
+    assert log["total"] == 2
+    assert log["rows"][0]["changes"] == {"应用负责人": [["A"], ["B"]]}
+    assert "CPU" not in log["rows"][1]["changes"]
+    snapshot("", 8)
+    assert inv.ip_history(ip)["rows"][0]["changes"] == {"应用负责人": [["B"], []], "CPU": [["4"], ["8"]]}
+    inv.clear_events()
+    assert inv.ip_history(ip)["total"] == 3
+
+
+def test_ip_journal_migration_movement_dr_and_reuse():
+    old, new = "10.1.2.3", "10.1.2.4"
+    upload("CN", server("a", old, CPU=4))
+    with m.engine.begin() as db:
+        db.exec_driver_sql("DROP TABLE inv_ip_delta")
+        db.exec_driver_sql("DROP TABLE inv_ip_current")
+    upload("CN", server("a", old, CPU=8))
+    assert inv.ip_history(old)["rows"][0]["changes"] == {"CPU": [["4"], ["8"]]}
+    upload("CN", server("a", new, CPU=8))
+    for ip in (old, new):
+        assert inv.ip_history(ip)["rows"][0]["changes"]["IP 地址 · a"] == [[old], [new]]
+    confirm("DR切换")
+    assert inv.ip_history(new)["rows"][0]["changes"]["DR 状态"] == [["待确认"], ["灾备中"]]
+    upload("CN", server("a", new, CPU=8), server("b", old, CPU=8))
+    assert inv.ip_history(new)["total"] == 2
+    assert inv.ip_history(old)["rows"][0]["changes"]["设备名称 / 服务"] == [["a"], ["b"]]
+
+
+def test_ip_journal_order_and_pagination():
+    ip = "10.2.0.1"
+    for n in range(23):
+        upload("CN", server("srv", ip, CPU=n))
+    first = inv.ip_history(ip)
+    assert len(first["rows"]) == 20 and first["total"] == 22
+    assert first["rows"][0]["changes"] == {"CPU": [["21"], ["22"]]}
+    assert len(inv.ip_history(ip, 2)["rows"]) == 2

@@ -48,7 +48,7 @@
         <n-button type="primary" @click="search">查询</n-button>
         <n-button @click="reset">重置</n-button>
         <span>共 {{total}} 条</span>
-        <small v-if="assets">按当前 IP 汇总，详情可查看各来源原始记录</small>
+        <small v-if="assets">点击 IP 查看字段变更，详情可查看各来源原始记录</small>
       </n-space>
       <n-space v-if="pending" align="center" class="filters">
         <span>已选 {{selected.length}} 条</span>
@@ -94,10 +94,33 @@
         </template>
       </n-drawer-content>
     </n-drawer>
+    <n-drawer v-model:show="historyOpen" width="min(780px,96vw)">
+      <n-drawer-content :title="'IP 变更记录 · '+historyIp" closable>
+        <n-alert v-if="historyError" type="error">{{historyError}}</n-alert>
+        <p v-else-if="historyLoading">正在读取变更记录…</p>
+        <p v-else-if="!historyTotal">暂无变更。首次记录作为基准，仅显示后续发生变化的字段。</p>
+        <template v-else>
+          <p>共 {{historyTotal}} 次变更 · 北京时间，最新在前</p>
+          <article v-for="event in historyRows" :key="event.id" class="delta">
+            <n-space align="center"><strong>{{event.stamp}}</strong><n-tag size="small">{{event.source}}</n-tag></n-space>
+            <table>
+              <thead><tr><th>变更字段</th><th>变更前</th><th>变更后</th></tr></thead>
+              <tbody><tr v-for="(pair,field) in event.changes" :key="field">
+                <td>{{field}}</td><td>{{display(pair[0])||'（空）'}}</td><td>{{display(pair[1])||'（空）'}}</td>
+              </tr></tbody>
+            </table>
+          </article>
+          <n-pagination v-if="historyTotal>20" :page="historyPage" :page-size="20" :item-count="historyTotal"
+            @update:page="p=>openHistory(historyIp,p)"/>
+        </template>
+      </n-drawer-content>
+    </n-drawer>
     <n-drawer v-model:show="show" width="min(760px,96vw)">
       <n-drawer-content :title="detailTitle" closable>
         <template v-if="detail">
-          <h3>IP 变更历史</h3>
+          <h3 v-if="detailIps.length">按 IP 查看字段变更</h3>
+          <n-space><n-button v-for="ip in detailIps" :key="ip" size="small" @click="openHistory(ip)">{{ip}}</n-button></n-space>
+          <h3>设备地址变更历史</h3>
           <p v-if="!detail.ips.length">暂无变更</p>
           <p v-for="(item,i) in detail.ips" :key="i">{{item[0]}} · {{item[1]}} · {{item[2]}} → {{item[3]}} · {{item[4]}}</p>
           <div v-for="(r,i) in detail.rows" :key="i">
@@ -167,12 +190,38 @@ function saveColumns(){
 const choices=computed(()=>({category:info.value.options?.category||[],sources,region:info.value.options?.region||[],status:['在线','关机','下线'],dr:['正常','灾备中','待确认']}))
 const display=v=>Array.isArray(v)?v.join(', '):v==null||v===''?'—':String(v)
 const err=e=>typeof e.response?.data?.detail==='string'?e.response.data.detail:e.message
+const historyIp=ref(''),historyOpen=ref(false),historyPage=ref(1),historyTotal=ref(0)
+const historyRows=ref([]),historyLoading=ref(false),historyError=ref('')
+let historyRequest=0
+async function openHistory(ip,page=1){
+  const request=++historyRequest
+  historyIp.value=ip
+  historyLoading.value=true
+  historyError.value=''
+  historyOpen.value=true
+  try{
+    const {data}=await api.get('/ip-history',{params:{ip,page}})
+    if(request!==historyRequest)return
+    historyRows.value=data.rows
+    historyTotal.value=data.total
+    historyPage.value=page
+  }catch(e){if(request===historyRequest)historyError.value=err(e)}
+  finally{if(request===historyRequest)historyLoading.value=false}
+}
+const addressesFor=value=>(value||'').split(', ').filter(Boolean)
+const detailIps=ref([])
+function renderIps(value){
+  const ips=addressesFor(value)
+  return ips.length?h('div',{class:'ip-links'},ips.map(ip=>h(NButton,{
+    text:true,type:'primary',title:'查看 '+ip+' 的变更记录',onClick:()=>openHistory(ip)
+  },()=>ip))):'—'
+}
 const columns=computed(()=>{
   const fields=assets.value?Object.fromEntries(visible.value.map(k=>[k,catalog.value[k]])):raw.value?Object.fromEntries(Object.keys(rows.value[0]||{}).filter(k=>k!=='_rid').map(k=>[k,k])):
     {id:'ID',name:'设备名称',source:'数据来源',kind:'变更类型',before_ip:'原 IP',after_ip:'新 IP',stamp:'发现时间',decision:'处理结果',decided:'确认时间'}
   const cols=Object.entries(fields).filter(([k])=>!pending.value||!['decision','decided','kind'].includes(k)).map(([key,title])=>({
     key,title,width:key==='id'?85:key==='name'?235:190,resizable:true,minWidth:70,ellipsis:{tooltip:true},
-    render:r=>display(r[key])
+    render:assets.value&&key==='ips'?r=>renderIps(r.ips):r=>display(r[key])
   }))
   if(pending.value)cols.unshift({type:'selection',width:48,fixed:'left'})
   if(!raw.value&&!pending.value)cols.push({key:'action',title:'操作',fixed:'right',width:86,render:r=>
@@ -183,6 +232,7 @@ async function inspect(r){
   try{
     detailTitle.value=(r.name||'未命名')+' · #'+r.id
     detail.value=assets.value?(await api.get('/detail/'+r.id,{params:{bucket:r.bucket}})).data:null
+    detailIps.value=[...new Set([...addressesFor(r.ips),...(detail.value?.ips||[]).flatMap(item=>[...addressesFor(item[2]),...addressesFor(item[3])])])]
     changes.value=JSON.parse(r.changes||'{}')
     show.value=true
   }catch(e){msg.error(err(e))}
@@ -253,6 +303,13 @@ async function download(onlyVisible=false){
 }
 </script>
 <style scoped>
+.inventory :deep(.ip-links){display:flex;gap:6px 12px;flex-wrap:wrap;white-space:normal}
+.delta{margin:18px 0 24px}
+.delta table{margin-top:8px;border-collapse:collapse;width:100%;table-layout:fixed;overflow-wrap:anywhere}
+.delta th,.delta td{text-align:left;padding:8px;border-bottom:1px solid #e1e8ee;white-space:pre-wrap}
+.delta th{background:#f2f6fa}
+.delta th:first-child{width:25%}
+.delta td:last-child{color:#08784f}
 .inventory{padding:18px;min-width:0;color:#23354a}
 header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 h2{margin:0;font-size:21px}
