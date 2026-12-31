@@ -246,3 +246,26 @@ def test_ticket_link_formula_at_bottom_for_both_types_and_legacy():
     assert "工单链接" not in no_ticket
     fallback = render_routed_delivery(item(dict(manual_payload(), ticket_identifier="", ticket_url="https://example.org/old")))
     assert fallback.endswith("**工单链接**：https://example.org/old")
+
+
+def test_vendor_closure_without_description():
+    prefix = "4;Escalated;300-216638;On-Prem log interruption;;"
+    for tail in ("", " \n ", "2026-12-30 11:02", "2026-12-30 11:02:05"):
+        body = render_routed_delivery(item({"logdata": prefix + tail}))
+        assert body.startswith("## MSOC-工单关闭\n")
+        assert "告警正文" not in body and "MSOC告警提醒" not in body
+        assert "**告警状态**：Escalated" in body
+        assert "**升级事件**：On-Prem log interruption" in body
+        assert body.endswith("/#ticket/300-216638")
+        if tail.strip():
+            assert "**时间**：" + tail in body
+        else:
+            assert "**时间**" not in body
+
+
+def test_vendor_blank_url_with_actual_description_stays_an_alert():
+    for tail in ("2026-12-30 11:02 interruption", "log interrupted;2026-12-30 11:02",
+                 "2026-02-30 11:02"):
+        body = render_routed_delivery(item({"logdata": "4;Escalated;T-1;Test;;" + tail}))
+        assert body.startswith("## MSOC告警提醒")
+        assert "**告警正文**" in body and tail in body

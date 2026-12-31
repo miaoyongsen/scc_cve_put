@@ -1,6 +1,7 @@
 """Deterministic MSOC logdata rendering; never modifies the stored source."""
 import json
 import re
+from datetime import datetime
 
 ISM_BASE_URL = "https://msocism.ey.com.cn/NimsoftServiceDesk/servicedesk/sso/msocism.ey.com.cn?redirectUrl=/#ticket/"
 ALIASES = {
@@ -292,9 +293,24 @@ def _render_vendor_analysis(text):
     return lines
 
 
+def _is_close_body(body):
+    # A closure can carry just the source timestamp in the description slot.
+    if not body:
+        return True
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"):
+        try:
+            datetime.strptime(body, fmt)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
 def _render_vendor_auto(parts):
     priority, cause, ticket, escalation, url, body = parts
-    lines = ["## MSOC告警提醒"]
+    body = body.strip()
+    closing = _is_close_body(body)
+    lines = ["## MSOC-工单关闭" if closing else "## MSOC告警提醒"]
     for label, value in (
         ("工单编号", ticket), ("告警等级", priority), ("告警状态", cause),
         ("升级事件", escalation),
@@ -306,8 +322,10 @@ def _render_vendor_auto(parts):
     link = _ticket_link(ticket, url)
     sections = list(VENDOR_SECTION.finditer(body))
     if not sections:
-        if body.strip():
-            lines.extend(["**告警正文**", _display(body.strip())])
+        if closing and body:
+            lines.append("**时间**：" + _display(body))
+        elif body:
+            lines.extend(["**告警正文**", _display(body)])
         if link:
             lines.append("**工单链接**：" + _display(link))
         return "\n\n".join(lines)
