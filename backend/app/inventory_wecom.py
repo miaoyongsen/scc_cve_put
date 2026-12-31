@@ -132,3 +132,16 @@ def send(body: BotQuery):
     if content["preview_id"] != body.preview_id:
         raise HTTPException(409, "查询结果或机器人已改变，请重新预览")
     return deliver(url, content["text"])
+
+
+@router.post("/mobile")
+def mobile_notification(body: BotQuery):
+    """Send to the saved bot only. No asset fields or destination leave SCC."""
+    try:
+        url, content = prepare(body)
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            return {"sent": False, "total": 0}
+        raise
+    deliver(url, content["text"])
+    return {"sent": True, "total": content["total"]}

@@ -443,3 +443,31 @@ def test_inventory_bot_is_private_and_manual(monkeypatch):
     assert client.post(url+"/test").status_code==200 and len(sent)==1
     assert client.delete(url).json()=={"configured":False}
     assert client.post(url+"/send",json=payload).status_code==409
+
+
+def test_mobile_bot_response_is_receipt_only(monkeypatch):
+    from app import inventory_wecom as bot
+
+    app = FastAPI()
+    app.include_router(m.router)
+    client = TestClient(app)
+    url = "/api/v1/mde/inventory/wecom/mobile"
+    payload = {"search": "研发", "url": "https://example.org/not-used", "size": 999}
+    assert client.post(url, json=payload).status_code == 401
+    client.headers["Authorization"] = "Bearer " + os.environ["API_TOKEN"]
+    assert client.post(url, json=payload).status_code == 409
+    key = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=mock-only"
+    bot.save(bot.BotConfig(url=key))
+    sent = []
+    monkeypatch.setattr(bot.notifications, "send_wecom_markdown", lambda text, url: sent.append((text,url)) or True)
+    upload("CN", *[server("srv"+str(i),"10.0.1."+str(i),Application_Owner="研发" if i<=2 else "其他")
+                   for i in range(1,102)])
+    assert client.post(url, json={"search": "  "}).status_code == 422
+    assert client.post(url, json={"search": "srv"}).status_code == 413
+    assert client.post(url, json={"search": "none"}).json() == {"sent": False, "total": 0}
+    assert not sent
+    assert client.post(url, json=payload).json() == {"sent": True, "total": 2}
+    assert len(sent) == 1 and sent[0][1] == key
+    assert "srv1" in sent[0][0] and "srv2" in sent[0][0]
+    monkeypatch.setattr(bot.notifications, "send_wecom_markdown", lambda *a, **kw: False)
+    assert client.post(url, json=payload).status_code == 502
