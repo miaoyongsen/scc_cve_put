@@ -3,7 +3,10 @@
     <header><h2>{{titles[view]}}</h2>
       <n-space v-if="!mde">
         <n-button @click="load()" :loading="busy">刷新</n-button>
-        <n-button v-if="assets||raw" @click="download" :disabled="busy||!total">导出 Excel</n-button>
+        <n-button v-if="assets" @click="openColumns" :disabled="busy">列设置</n-button>
+        <n-button v-if="assets" @click="download(true)" :disabled="busy||!total">导出显示列</n-button>
+        <n-button v-if="assets" @click="download()" :disabled="busy||!total">导出全部列</n-button>
+        <n-button v-if="raw" @click="download()" :disabled="busy||!total">导出 Excel</n-button>
       </n-space>
     </header>
     <template v-if="raw">
@@ -55,6 +58,35 @@
       <n-pagination v-model:page="page" :page-size="size" :item-count="total" show-size-picker
         :page-sizes="[20,50,100,200,500]" @update:page="p=>load(p)" @update:page-size="s=>{size=s;search()}"/>
     </section>
+    <n-drawer v-model:show="editing" width="min(540px,96vw)">
+      <n-drawer-content title="列设置" closable>
+        <n-input v-model:value="fieldQuery" clearable placeholder="搜索列名或原始字段，如 CPU、部门、DeviceId"/>
+        <n-space align="center" style="margin:14px 0">
+          <n-button size="small" @click="draftVisible=[...draftOrder]">全选</n-button>
+          <n-button size="small" @click="draftVisible=[]">清空</n-button>
+          <n-button size="small" @click="defaults">恢复默认</n-button>
+          <span>已选 {{draftVisible.length}} / {{draftOrder.length}}</span>
+        </n-space>
+        <small>勾选要显示的列，拖动或点击箭头调整顺序。设置保存在当前浏览器。</small>
+        <n-checkbox-group v-model:value="draftVisible">
+          <div v-for="k in matching" :key="k" class="option" draggable="true"
+               @dragstart="dragKey=k" @dragend="dragKey=''" @dragover.prevent @drop.prevent="move(dragKey,k)">
+            <span aria-hidden="true">⠿</span>
+            <n-checkbox :value="k">{{catalog[k]}}</n-checkbox>
+            <small>{{origin(k)}}</small>
+            <n-button size="tiny" :disabled="k===draftOrder[0]" aria-label="上移" @click="move(k,draftOrder[draftOrder.indexOf(k)-1])">↑</n-button>
+            <n-button size="tiny" :disabled="k===draftOrder.at(-1)" aria-label="下移" @click="move(k,draftOrder[draftOrder.indexOf(k)+1])">↓</n-button>
+          </div>
+        </n-checkbox-group>
+        <p v-if="!matching.length">未找到匹配的列</p>
+        <template #footer>
+          <n-space>
+            <n-button @click="editing=false">取消</n-button>
+            <n-button type="primary" :disabled="!draftVisible.length" @click="saveColumns">保存列设置</n-button>
+          </n-space>
+        </template>
+      </n-drawer-content>
+    </n-drawer>
     <n-drawer v-model:show="show" width="min(760px,96vw)">
       <n-drawer-content :title="detailTitle" closable>
         <template v-if="detail">
@@ -73,7 +105,7 @@
 </template>
 <script setup>
 import {computed,ref,watch,h} from 'vue'
-import {NAlert,NButton,NDataTable,NDatePicker,NDrawer,NDrawerContent,NInput,NPagination,NPopconfirm,NSelect,NSpace,NTab,NTabs,NTag,useMessage} from 'naive-ui'
+import {NCheckbox,NCheckboxGroup,NAlert,NButton,NDataTable,NDatePicker,NDrawer,NDrawerContent,NInput,NPagination,NPopconfirm,NSelect,NSpace,NTab,NTabs,NTag,useMessage} from 'naive-ui'
 import MDEAssets from './MDEAssets.vue'
 import {api,metadata} from '../inventoryApi'
 const props=defineProps({view:String})
@@ -85,11 +117,51 @@ const filters=ref({}),keyword=ref(''),page=ref(1),size=ref(20),total=ref(0),rows
 const busy=ref(false),error=ref(''),picker=ref(),uploading=ref(false)
 const detail=ref(),changes=ref({}),show=ref(false),detailTitle=ref('')
 const labels={id:'ID',name:'设备名称 / 服务',sources:'数据来源',category:'资产类型',ips:'IP 地址',region:'区域',project:'项目',os:'操作系统',owner:'应用负责人',ops:'运维负责人',manager:'应用管理负责人',login:'登录账号',status:'资产状态',dr:'DR 状态',production:'原生产 IP',stamp:'更新时间',team:'团队',ports:'端口'}
+const storageKey='scc.inventory.columns.v1'
+const catalog=ref(labels),editing=ref(false),fieldQuery=ref(''),dragKey=ref('')
+const draftOrder=ref([]),draftVisible=ref([]),saved=ref({})
+try{saved.value=JSON.parse(localStorage.getItem(storageKey)||'{}')||{}}catch{}
+const defaultOrder=computed(()=>[...new Set([...Object.keys(labels),...Object.keys(catalog.value)])])
+const order=computed(()=>{
+  const prior=Array.isArray(saved.value.order)?saved.value.order:[]
+  return [...new Set([...prior,...defaultOrder.value])].filter(k=>Object.hasOwn(catalog.value,k))
+})
+const visible=computed(()=>{
+  const chosen=Array.isArray(saved.value.visible)?saved.value.visible:Object.keys(labels)
+  const keys=order.value.filter(k=>chosen.includes(k))
+  return keys.length?keys:Object.keys(labels)
+})
+function origin(k){
+  return {mde:'MDE',cloud:'CN / Global',net:'网络设备',service:'FQDN'}[k.split('_')[0]]||'通用'
+}
+const matching=computed(()=>draftOrder.value.filter(k=>
+  [catalog.value[k],origin(k),k].join(' ').toLowerCase().includes(fieldQuery.value.trim().toLowerCase())))
+function openColumns(){
+  draftOrder.value=[...order.value]
+  draftVisible.value=[...visible.value]
+  fieldQuery.value=''
+  editing.value=true
+}
+function defaults(){
+  draftOrder.value=[...defaultOrder.value]
+  draftVisible.value=Object.keys(labels)
+  fieldQuery.value=''
+}
+function move(key,target){
+  const list=draftOrder.value,from=list.indexOf(key),to=list.indexOf(target)
+  if(from>=0&&to>=0&&from!==to)list.splice(to,0,...list.splice(from,1))
+}
+function saveColumns(){
+  saved.value={order:[...draftOrder.value],visible:[...draftVisible.value]}
+  editing.value=false
+  try{localStorage.setItem(storageKey,JSON.stringify(saved.value))}
+  catch{msg.warning('浏览器未允许保存，仅本次生效')}
+}
 const choices=computed(()=>({category:info.value.options?.category||[],sources,region:info.value.options?.region||[],status:['在线','关机','下线'],dr:['正常','灾备中','待确认']}))
 const display=v=>Array.isArray(v)?v.join(', '):v==null||v===''?'—':String(v)
 const err=e=>typeof e.response?.data?.detail==='string'?e.response.data.detail:e.message
 const columns=computed(()=>{
-  const fields=assets.value?labels:raw.value?Object.fromEntries(Object.keys(rows.value[0]||{}).filter(k=>k!=='_rid').map(k=>[k,k])):
+  const fields=assets.value?Object.fromEntries(visible.value.map(k=>[k,catalog.value[k]])):raw.value?Object.fromEntries(Object.keys(rows.value[0]||{}).filter(k=>k!=='_rid').map(k=>[k,k])):
     {id:'ID',name:'设备名称',source:'数据来源',kind:'变更类型',before_ip:'原 IP',after_ip:'新 IP',stamp:'发现时间',decision:'处理结果',decided:'确认时间'}
   const cols=Object.entries(fields).filter(([k])=>!pending.value||!['decision','decided','kind'].includes(k)).map(([key,title])=>({
     key,title,width:key==='id'?85:key==='name'?235:190,resizable:true,minWidth:70,ellipsis:{tooltip:true},
@@ -116,6 +188,7 @@ async function load(p=page.value){
     const [meta,res]=await Promise.all([metadata(),mde.value?null:api.get('/list',{params:{...applied,page:p,size:size.value}})])
     if(request!==seq)return
     info.value=meta
+    if(res?.data.columns)catalog.value=res.data.columns
     if(res){rows.value=res.data.rows;total.value=res.data.total;page.value=p}
   }catch(e){if(request===seq){error.value=err(e);rows.value=[];total.value=0;msg.error(error.value)}}
   finally{if(request===seq)busy.value=false}
@@ -152,9 +225,9 @@ async function decide(action){
   }catch(e){msg.error(err(e))}
   finally{busy.value=false}
 }
-async function download(){
+async function download(onlyVisible=false){
   try{
-    const res=await api.get('/list',{params:{...applied,export:true},responseType:'blob'})
+    const res=await api.get('/list',{params:{...applied,export:true,visible:onlyVisible?visible.value.join(","):undefined},responseType:'blob'})
     const a=document.createElement('a')
     a.href=URL.createObjectURL(res.data);a.download=(raw.value?source.value:titles[props.view])+'.xlsx'
     a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
@@ -171,5 +244,9 @@ section{padding:18px;background:white;border:1px solid #e1e8ee;border-radius:10p
 dl{display:grid;grid-template-columns:34% 1fr;overflow-wrap:anywhere}
 dt,dd{margin:0;padding:8px;border-bottom:1px solid #e7edf3}
 dt{background:#f2f6fa}
+.option{display:flex;align-items:center;gap:9px;min-height:42px;border-bottom:1px solid #edf0f3;cursor:grab}
+.option:hover{background:#f2f8ff}
+.option small{margin-left:auto}
+.option>span{color:#8a98a9}
 small,p{color:#65758a}
 </style>

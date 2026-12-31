@@ -571,6 +571,98 @@ LABELS = dict(
 )
 
 
+# Shared columns keep their existing titles. Expose original values separately where
+# normalization or merging can change the value (names, IPs, OS, region and owners).
+MDE_COLUMNS = dict(
+    DeviceName="MDE 设备全名",
+    DeviceId="MDE 设备 ID",
+    MachineGroup="设备组",
+    DeviceManualTags="设备手动标签",
+    IPAddresses="MDE 本地 IP",
+    PublicIP="公网 IP",
+    AccountDisplayName="用户姓名",
+    Department="部门",
+    SensorHealthState="传感器健康状态",
+    LastSeen="最近上报时间",
+    OSPlatform="MDE 操作系统",
+    MostLogin="最频繁登录账号",
+    LeastLogin="最少登录账号",
+    LatestLogin="最近登录账号",
+    AssetType="MDE 资产类型",
+)
+SERVER_COLUMNS = dict(
+    CSP="云平台",
+    Location="部署位置",
+    Environment="环境",
+    Business_Group="业务组",
+    Function_Group="职能组",
+    Instance_Name="实例名称",
+    Private_IP="服务器私网 IP",
+    Application_Owner="服务器应用负责人",
+    Detail_Purpose="详细用途",
+    Operating_System="服务器操作系统",
+    CPU="CPU",
+    DR="台账 DR",
+    VPC="VPC",
+    AZ="可用区",
+    state="实例状态",
+    SID="SID",
+    **{"Memory(GB)": "内存 (GB)", "Disk(GB)": "磁盘 (GB)"},
+)
+DEVICE_COLUMNS = {"city": "网络设备地点", "ip_address": "网络设备 IP", "system name": "网络设备原名"}
+SERVICE_COLUMNS = {
+    "fqdn/ip": "域名 / IP",
+    "region": "服务区域",
+    "owner": "服务负责人",
+    **{f"port{i}": f"端口 {i}" for i in range(1, 11)},
+}
+RAW_FIELDS = {
+    "MDE": MDE_COLUMNS,
+    "CN": SERVER_COLUMNS,
+    "Global": SERVER_COLUMNS,
+    "网络设备": DEVICE_COLUMNS,
+    "FQDN": SERVICE_COLUMNS,
+}
+for prefix, schema in (
+    ("mde", MDE_COLUMNS),
+    ("cloud", SERVER_COLUMNS),
+    ("net", DEVICE_COLUMNS),
+    ("service", SERVICE_COLUMNS),
+):
+    LABELS.update({f"{prefix}_{k}": v for k, v in schema.items()})
+
+
+def wide_rows(con, cursor):
+    # One indexed lookup per page or export batch, including pre-upgrade caches.
+    while True:
+        batch = cursor.fetchmany(500)
+        if not batch:
+            return
+        rows = {aid: dict(json.loads(raw), id=aid) for aid, raw in batch}
+        marks = ",".join("?" for _ in rows)
+        for aid, source, active, raw in con.execute(
+            f"SELECT aid,source,active,raw FROM inv_row WHERE aid IN ({marks})", tuple(rows)
+        ):
+            target = rows[aid]
+            if not active and target["status"] != "下线":
+                continue
+            record = json.loads(raw)
+            prefix = {
+                "MDE": "mde",
+                "CN": "cloud",
+                "Global": "cloud",
+                "网络设备": "net",
+                "FQDN": "service",
+            }[source]
+            if source in CLOUD:
+                record["Operating_System"] = record.get("Operating_System") or record.get(
+                    "Operation_System"
+                )
+            for k in RAW_FIELDS[source]:
+                target[f"{prefix}_{k}"] = record.get(k)
+        yield from rows.values()
+
+
 def excel(rows, columns):
     book = Workbook(write_only=True)
     ws = book.create_sheet("资产")
@@ -605,6 +697,7 @@ def listing(
     page: int = 1,
     size: int = 20,
     export: bool = False,
+    visible: str = "",
 ):
     try:
         f = json.loads(filters)
@@ -674,18 +767,21 @@ def listing(
             query += " LIMIT ? OFFSET ?"
             args.extend([size, max(0, page - 1) * size])
         cur = con.execute("SELECT " + fields + query, args)
-        if view in ("assets", "raw"):
-            rows = (
-                dict(json.loads(raw), **{("id" if view == "assets" else "_rid"): rid}) for rid, raw in cur
-            )
+        if view == "assets":
+            rows = wide_rows(con, cur)
             if export:
-                columns = LABELS
-                if view == "raw":
-                    sample = con.execute(
-                        "SELECT raw FROM inv_row WHERE source=? AND active=1 LIMIT 1", (source,)
-                    ).fetchone()
-                    columns = {k: k for k in json.loads(sample[0])} if sample else {}
-                return excel(rows, columns)
+                keys = visible.split(",") if visible else list(LABELS)
+                if not all(k in LABELS for k in keys):
+                    raise HTTPException(422, "导出字段无效")
+                return excel(rows, {k: LABELS[k] for k in keys})
+            return {"rows": list(rows), "total": total, "columns": LABELS}
+        if view == "raw":
+            rows = (dict(json.loads(raw), _rid=rid) for rid, raw in cur)
+            if export:
+                sample = con.execute(
+                    "SELECT raw FROM inv_row WHERE source=? AND active=1 LIMIT 1", (source,)
+                ).fetchone()
+                return excel(rows, {k: k for k in json.loads(sample[0])} if sample else {})
         else:
             rows = (dict(zip([x[0] for x in cur.description], r)) for r in cur)
         return {"rows": list(rows), "total": total}

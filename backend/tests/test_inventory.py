@@ -169,3 +169,29 @@ def test_same_mde_name_is_not_an_identity(monkeypatch):
     assert inv.listing()["total"] == 3
     assert inv.meta()["pending"] == 0
     assert "同名冲突" not in next(load_workbook(BytesIO(inv.listing(export=True).body)).active.values)
+
+
+def test_wide_columns_and_ordered_export(monkeypatch):
+    refresh(monkeypatch, "10.0.0.3")
+    upload("CN", server("src01", "10.0.0.1", Operation_System="Windows", CPU=4, **{"Memory(GB)": 8}))
+    upload("Global", server("src02", "10.0.0.2", SID="123"))
+    upload("网络设备", {"city": "杭州", "system name": "FW01", "ip_address": "192.168.1.1"})
+    upload("FQDN", {"fqdn/ip": "example.org", "port1": 443, "port10": 80})
+    monkeypatch.setattr(m, "_hunting_query", lambda q: pytest.fail("live query"))
+    result = inv.listing()
+    rows = {r["name"]: r for r in result["rows"]}
+    assert len(rows) == 4
+    assert rows["src01"]["cloud_Memory(GB)"] == "8"
+    assert rows["src01"]["cloud_Operating_System"] == "Windows"
+    assert rows["src01"]["mde_DeviceName"] == "Src01.example"
+    assert rows["src02"]["cloud_SID"] == "123"
+    assert rows["fw01"]["net_city"] == "杭州"
+    assert rows["example.org"]["service_port10"] == "80"
+    only = inv.listing(keyword="src01", export=True, visible="cloud_CPU,name")
+    assert list(load_workbook(BytesIO(only.body)).active.values) == [
+        ("CPU", "设备名称 / 服务"),
+        ("4", "src01"),
+    ]
+    assert list(next(load_workbook(BytesIO(inv.listing(export=True).body)).active.values)) == list(
+        result["columns"].values()
+    )
