@@ -195,3 +195,25 @@ def test_wide_columns_and_ordered_export(monkeypatch):
     assert list(next(load_workbook(BytesIO(inv.listing(export=True).body)).active.values)) == list(
         result["columns"].values()
     )
+
+
+def test_clear_events_keeps_inventory_ip_and_pending():
+    upload("CN", *[server("srv" + str(i), "10.1.1." + str(i)) for i in range(25)])
+    upload("CN", server("srv1", "10.1.2.1"))
+    before = inv.listing(keyword="10.1.1.1")["rows"]
+    total = inv.listing(view="events")["total"]
+    assert total > 20
+    client = TestClient(FastAPI())
+    client.app.include_router(m.router)
+    url = "/api/v1/mde/inventory/events/clear"
+    assert client.post(url).status_code == 401
+    assert client.post(url, headers={"Authorization": "Bearer " + os.environ["API_TOKEN"]}).json() == {"count": total}
+    assert inv.listing(view="events")["total"] == 0
+    assert inv.listing(view="events", keyword="srv")["total"] == 0
+    assert inv.clear_events()["count"] == 0
+    assert inv.listing(keyword="10.1.1.1")["rows"] == before
+    assert inv.listing(view="pending")["total"] == 1
+    confirm("DR切换")
+    upload("CN", server("srv1", "10.1.2.1", CPU=8))
+    assert inv.listing(view="events")["total"] == 1
+    assert inv.listing(keyword="10.1.2.1")["rows"][0]["dr"] == "灾备中"

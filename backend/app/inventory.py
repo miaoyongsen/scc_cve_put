@@ -50,6 +50,7 @@ def init(db):
         """CREATE TABLE IF NOT EXISTS inv_event(
         id INTEGER PRIMARY KEY, rid INTEGER, source TEXT, name TEXT, stamp TEXT,
         kind TEXT, before_ip TEXT, after_ip TEXT, changes TEXT, decision TEXT, decided TEXT)""",
+        "CREATE TABLE IF NOT EXISTS inv_event_clear(id INTEGER PRIMARY KEY, through_id INTEGER NOT NULL)",
         "CREATE INDEX IF NOT EXISTS inv_by_row ON inv_event(rid,id)",
         "CREATE INDEX IF NOT EXISTS inv_by_asset ON inv_row(aid)",
         "CREATE INDEX IF NOT EXISTS inv_pending ON inv_event(decision,id)",
@@ -418,7 +419,7 @@ def bootstrap(db):
 
 def ready(db):
     con = db.connection().connection
-    if not con.execute("SELECT 1 FROM sqlite_master WHERE name='inv_sync'").fetchone():
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name='inv_event_clear'").fetchone():
         with mde._asset_write_lock:
             mde._begin_asset_write(db)
             bootstrap(db)
@@ -436,6 +437,21 @@ def upload(source: str, file: UploadFile = File(...)):
         stats = sync(db, source, rows, now(), rules)
         db.commit()
     return stats
+
+
+@router.post("/events/clear")
+def clear_events():
+    # IP history and DR decisions share inv_event. Only reset the change feed.
+    with mde._asset_write_lock, Session(mde.engine) as db:
+        mde._begin_asset_write(db)
+        con = bootstrap(db)
+        last = con.execute("SELECT coalesce(max(id),0) FROM inv_event").fetchone()[0]
+        count = con.execute(
+            "SELECT count(*) FROM inv_event WHERE id > coalesce((SELECT through_id FROM inv_event_clear WHERE id=1),0)"
+        ).fetchone()[0]
+        con.execute("INSERT OR REPLACE INTO inv_event_clear VALUES(1,?)", (last,))
+        db.commit()
+    return {"count": count}
 
 
 class Decision(BaseModel):
@@ -750,6 +766,8 @@ def listing(
         table, fields = "inv_event", "*"
         if view == "pending":
             add("decision='待确认'")
+        else:
+            add("id > coalesce((SELECT through_id FROM inv_event_clear WHERE id=1),0)")
         if keyword:
             add(
                 "instr(lower(name||' '||source||' '||kind||' '||before_ip||' '||after_ip||' '||changes||' '||decision),?)",

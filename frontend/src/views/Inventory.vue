@@ -3,6 +3,12 @@
     <header><h2>{{titles[view]}}</h2>
       <n-space v-if="!mde">
         <n-button @click="load()" :loading="busy">刷新</n-button>
+        <n-popconfirm v-if="view==='events'" positive-text="确认清空" negative-text="取消" @positive-click="clearEvents">
+          <template #trigger>
+            <n-button type="error" secondary :loading="clearing" :disabled="busy||!total">一键清空</n-button>
+          </template>
+          <div style="max-width:320px">清空所有分页的资产变更记录？包括当前筛选范围外的记录。<br>仅清空列表，保留资产、历史 IP 和 DR 确认记录。后续变更会继续显示。</div>
+        </n-popconfirm>
         <n-button v-if="assets" @click="openColumns" :disabled="busy">列设置</n-button>
         <n-button v-if="assets" @click="download(true)" :disabled="busy||!total">导出显示列</n-button>
         <n-button v-if="assets" @click="download()" :disabled="busy||!total">导出全部列</n-button>
@@ -215,6 +221,17 @@ async function upload(e){
     await reset()
   }catch(e){msg.error(err(e),{duration:7000})}
   finally{uploading.value=false}
+}
+const clearing=ref(false)
+async function clearEvents(){
+  if(clearing.value||props.view!=='events')return
+  clearing.value=true
+  try{
+    const {data}=await api.post('/events/clear')
+    msg.success('已清空 '+data.count+' 条资产变更记录')
+    if(props.view==='events')await reset()
+  }catch(e){msg.error(err(e))}
+  finally{clearing.value=false}
 }
 async function decide(action){
   busy.value=true
