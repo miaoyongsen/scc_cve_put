@@ -25,9 +25,9 @@
           <n-tag v-for="(count,k) in last?.stats" :key="k" :bordered="false">{{k}} {{count}}</n-tag>
         </n-space>
         <template v-if="!mde">
-          <p>读取首个工作表，第一行为表头。全量导入后，缺失的记录将标记为该来源下线。</p>
-          <input ref="picker" hidden type="file" accept=".xlsx,.xls" @change="upload">
-          <n-button type="primary" :loading="uploading" @click="picker.click()">全量导入 Excel</n-button>
+          <p>支持 Excel（首个工作表）和 CSV（UTF-8、GBK），第一行为表头。全量导入后，缺失的记录将标记为该来源下线。</p>
+          <input ref="picker" hidden type="file" accept=".xlsx,.xls,.csv,text/csv" @change="upload">
+          <n-button type="primary" :loading="uploading" @click="picker.click()">全量导入 Excel / CSV</n-button>
         </template>
       </section>
       <MDEAssets v-if="mde" @updated="load()"/>

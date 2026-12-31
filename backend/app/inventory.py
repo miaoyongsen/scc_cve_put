@@ -1,10 +1,11 @@
 """Transactional source snapshots, searchable assets and IP decisions for SQLite."""
 
+import csv
 import json
 import re
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
-from io import BytesIO
+from io import BytesIO, StringIO
 from ipaddress import ip_address
 from zipfile import ZipFile
 
@@ -63,13 +64,35 @@ def clean(value):
     return "" if value is None else str(value).strip()
 
 
-def read_excel(source, data):
+def csv_records(data):
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = data.decode("utf-16")
+    else:
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = data.decode("gb18030")
+    if "\x00" in text:
+        raise ValueError("CSV 含无效字符，请另存为 UTF-8")
+    first = text.partition("\n")[0].rstrip("\r")
+    delimiters = ",;\t"
+    delimiter = max(delimiters, key=first.count)
+    if len(first) == 5 and first[:4].lower() == "sep=" and first[4] in delimiters:
+        delimiter = first[4]
+        text = text.partition("\n")[2]
+    return csv.reader(StringIO(text, newline=""), delimiter=delimiter, strict=True)
+
+
+def read_inventory(source, data, filename=""):
     if len(data) > 32 * 1024**2:
-        raise HTTPException(413, "Excel 文件不能超过 32 MB")
+        raise HTTPException(413, "导入文件不能超过 32 MB")
     if source not in HEADERS:
-        raise HTTPException(422, "请选择 Excel 数据源")
+        raise HTTPException(422, "请选择可导入的数据源")
+    is_csv = filename.lower().endswith(".csv")
     try:
-        if data.startswith(b"\xd0\xcf"):
+        if is_csv:
+            values = csv_records(data)
+        elif data.startswith(b"\xd0\xcf"):
             import xlrd
 
             sheet = xlrd.open_workbook(file_contents=data).sheet_by_index(0)
@@ -89,6 +112,10 @@ def read_excel(source, data):
             raise ValueError("含 SID 的表请导入 Global")
         rows = []
         for n, cells in enumerate(values, 2):
+            if is_csv and len(cells) != len(headers):
+                if not any(clean(v) for v in cells):
+                    continue
+                raise ValueError(f"CSV 第 {n} 条记录列数与表头不一致，请检查分隔符及引号")
             row = {
                 h: clean(int(v) if isinstance(v, float) and v.is_integer() else v)
                 for h, v in zip(headers, cells)
@@ -113,7 +140,7 @@ def read_excel(source, data):
             raise ValueError("空表不能覆盖已有资产")
         return rows
     except Exception as exc:
-        raise HTTPException(422, f"导入失败，原数据保留。请检查首个工作表及表头。{exc}") from exc
+        raise HTTPException(422, f"导入失败，原数据保留。请检查文件格式及表头。{exc}") from exc
 
 
 def ports(row):
@@ -429,7 +456,7 @@ def ready(db):
 
 @router.post("/import/{source}")
 def upload(source: str, file: UploadFile = File(...)):
-    rows = read_excel(source, file.file.read(32 * 1024**2 + 1))
+    rows = read_inventory(source, file.file.read(32 * 1024**2 + 1), file.filename or "")
     with mde._asset_write_lock, Session(mde.engine) as db:
         mde._begin_asset_write(db)
         bootstrap(db)

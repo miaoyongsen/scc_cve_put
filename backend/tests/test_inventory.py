@@ -217,3 +217,36 @@ def test_clear_events_keeps_inventory_ip_and_pending():
     upload("CN", server("srv1", "10.1.2.1", CPU=8))
     assert inv.listing(view="events")["total"] == 1
     assert inv.listing(keyword="10.1.2.1")["rows"][0]["dr"] == "灾备中"
+
+
+@pytest.mark.parametrize("source,encoding,header,line,keyword", [
+    ("CN","utf-8-sig","CSP,Location,Instance_Name,Private_IP,Project,Function_Group,state",
+     'AWS,北京,S01,10.0.0.1,"财务,研发",CN,running',"财务,研发"),
+    ("Global","utf-8","CSP,Location,Instance_Name,Private_IP,Project,Function_Group,state,SID",
+     'AWS,HK,S02,10.0.0.2,"第一行\n第二行",SCCHK,running,0012',"0012"),
+    ("网络设备","gbk","city;ip_address;system name","杭州;10.0.0.3;FW01","杭州"),
+    ("FQDN","utf-16","region\tteam\towner\tfqdn/ip\tport1","CN\tCAS\t张三\texample.org\t443","张三"),
+])
+def test_csv_upload(source, encoding, header, line, keyword):
+    app = FastAPI()
+    app.include_router(m.router)
+    payload = (header + "\r\n" + line + "\r\n\r\n").encode(encoding)
+    response = TestClient(app).post(
+        "/api/v1/mde/inventory/import/" + source,
+        files={"file": ("inventory.CSV", payload, "text/csv")},
+        headers={"Authorization": "Bearer " + os.environ["API_TOKEN"]},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["新增"] == 1
+    assert inv.listing(keyword=keyword)["total"] == 1
+
+
+def test_csv_validation_before_snapshot_replacement():
+    upload("网络设备", {"city":"杭州","ip_address":"10.0.0.1","system name":"fw01"})
+    header = b"city,ip_address,system name\n"
+    for bad in (b"", b"wrong,header\nA,B", header, header+b"HZ,10.0.0.2,fw02\nHZ,10.0.0.3",
+                header+b'HZ,10.0.0.2,"unclosed'):
+        with pytest.raises(HTTPException):
+            inv.upload("网络设备", inv.UploadFile(BytesIO(bad),filename="bad.csv"))
+    assert inv.listing()["rows"][0]["status"] == "在线"
+    assert inv.listing()["total"] == 1
