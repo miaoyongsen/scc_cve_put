@@ -181,8 +181,12 @@ def sync(db, source, rows, stamp, rules):
     # Resolve a repeated name by a source-specific identifier only. Never use
     # an IP across different names, even if a previous address was reassigned.
     known = defaultdict(list)
+    mde_ids = {}
     for old_key, (_, raw, ips, active) in previous.items():
         old = json.loads(raw)
+        if source == "MDE":
+            mde_ids[identity_hint(source, old, ips)] = old_key
+            continue
         old_name, _ = normalized(source, old)
         base = dump([old_name, ports(old) if source == "FQDN" else ""])
         known[base].append((old_key, identity_hint(source, old, ips), active))
@@ -196,7 +200,10 @@ def sync(db, source, rows, stamp, rules):
         exact = [k for k, h, _ in choices if h == hint]
         live = [k for k, _, active in choices if active]
         key = None
-        if exact:
+        if source == "MDE":
+            # Preserve existing row IDs and history even when devices share a name.
+            key = mde_ids.get(hint)
+        elif exact:
             key = exact[0]
         elif name and not repeated:
             if len(live) == 1:
@@ -205,6 +212,8 @@ def sync(db, source, rows, stamp, rules):
                 key = choices[0][0]
         if key is None:
             key = base if name and not repeated else dump([base, hint])
+            if source == "MDE":
+                key = dump(["DeviceId", hint])
             index = 0
             while key in seen or key in previous:
                 index += 1
@@ -221,7 +230,8 @@ def sync(db, source, rows, stamp, rules):
         stats[kind] += 1
         if rid:
             con.execute(
-                "UPDATE inv_row SET raw=?,ips=?,active=1,stamp=? WHERE id=?", (dump(row), ips, stamp, rid)
+                "UPDATE inv_row SET raw=?,ips=?,name=?,active=1,stamp=? WHERE id=?",
+                (dump(row), ips, name, stamp, rid),
             )
         else:
             rid = con.execute(
@@ -278,7 +288,6 @@ def groups(con):
             records = [r for r in records if not r["active"]]
         elif len(live) > 1:
             for r in live:
-                r["conflict"] = True
                 yield [r]
             records = [r for r in records if not r["active"]]
         # A missing source stays attached when another source is still present.
@@ -329,7 +338,6 @@ def summary(records, compiled, rules):
         login=endpoint.get("LoginName"),
         sources=[r["src"] for r in current],
         status="下线" if not live else "关机" if clean(row.get("state")).lower() == "stopped" else "在线",
-        conflict=any(r.get("conflict") for r in records),
         exempt=exempt,
         stamp=max(r["stamp"] for r in records),
     )
@@ -559,7 +567,6 @@ LABELS = dict(
     dr="DR 状态",
     production="原生产 IP",
     stamp="更新时间",
-    conflict="同名冲突",
     exempt="免 DR 提醒",
 )
 

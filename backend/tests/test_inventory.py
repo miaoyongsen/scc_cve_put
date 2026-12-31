@@ -147,3 +147,25 @@ def test_duplicates_keep_separate_ids_and_no_reclassify_on_confirm(monkeypatch):
     monkeypatch.setattr(m, "_compile_asset_rules", lambda rules: pytest.fail("unexpected classification"))
     confirm("普通变更")
     assert inv.meta()["pending"] == 0
+
+
+def test_same_mde_name_is_not_an_identity(monkeypatch):
+    m.save_asset_config(m.AssetQueryConfigIn(query="DeviceInfo"))
+    devices = [
+        dict(DeviceName="我的小电视.local", DeviceId=k, IPAddresses=["192.168.1." + k])
+        for k in ("2", "3")
+    ]
+    monkeypatch.setattr(
+        m, "_hunting_query", lambda q: dict(schema=[dict(name=k) for k in m.ASSET_FIELDS], rows=devices)
+    )
+    m.refresh_assets()
+    first = inv.listing()["rows"]
+    assert len(first) == 2 and all(r["name"] == "我的小电视" and "conflict" not in r for r in first)
+    devices.reverse()
+    m.refresh_assets()
+    assert {r["id"]: r["ips"] for r in inv.listing()["rows"]} == {r["id"]: r["ips"] for r in first}
+    devices[:] = [dict(DeviceName="我的小电视.local", DeviceId="4", IPAddresses=["192.168.1.4"])]
+    m.refresh_assets()
+    assert inv.listing()["total"] == 3
+    assert inv.meta()["pending"] == 0
+    assert "同名冲突" not in next(load_workbook(BytesIO(inv.listing(export=True).body)).active.values)

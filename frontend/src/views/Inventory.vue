@@ -84,7 +84,7 @@ const info=ref({}),last=computed(()=>info.value.sources?.[source.value])
 const filters=ref({}),keyword=ref(''),page=ref(1),size=ref(20),total=ref(0),rows=ref([]),selected=ref([])
 const busy=ref(false),error=ref(''),picker=ref(),uploading=ref(false)
 const detail=ref(),changes=ref({}),show=ref(false),detailTitle=ref('')
-const labels={id:'ID',name:'设备名称 / 服务',category:'资产类型',ips:'IP 地址',region:'区域',project:'项目',os:'操作系统',owner:'应用负责人',ops:'运维负责人',manager:'应用管理负责人',login:'登录账号',sources:'数据来源',status:'资产状态',dr:'DR 状态',production:'原生产 IP',stamp:'更新时间',team:'团队',ports:'端口'}
+const labels={id:'ID',name:'设备名称 / 服务',sources:'数据来源',category:'资产类型',ips:'IP 地址',region:'区域',project:'项目',os:'操作系统',owner:'应用负责人',ops:'运维负责人',manager:'应用管理负责人',login:'登录账号',status:'资产状态',dr:'DR 状态',production:'原生产 IP',stamp:'更新时间',team:'团队',ports:'端口'}
 const choices=computed(()=>({category:info.value.options?.category||[],sources,region:info.value.options?.region||[],status:['在线','关机','下线'],dr:['正常','灾备中','待确认']}))
 const display=v=>Array.isArray(v)?v.join(', '):v==null||v===''?'—':String(v)
 const err=e=>typeof e.response?.data?.detail==='string'?e.response.data.detail:e.message
@@ -93,7 +93,7 @@ const columns=computed(()=>{
     {id:'ID',name:'设备名称',source:'数据来源',kind:'变更类型',before_ip:'原 IP',after_ip:'新 IP',stamp:'发现时间',decision:'处理结果',decided:'确认时间'}
   const cols=Object.entries(fields).filter(([k])=>!pending.value||!['decision','decided','kind'].includes(k)).map(([key,title])=>({
     key,title,width:key==='id'?85:key==='name'?235:190,resizable:true,minWidth:70,ellipsis:{tooltip:true},
-    render:r=>!raw.value&&key==='name'&&r.conflict?'⚠ 同名冲突 · '+display(r[key]):display(r[key])
+    render:r=>display(r[key])
   }))
   if(pending.value)cols.unshift({type:'selection',width:48,fixed:'left'})
   if(!raw.value&&!pending.value)cols.push({key:'action',title:'操作',fixed:'right',width:86,render:r=>
