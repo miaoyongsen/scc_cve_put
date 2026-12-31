@@ -406,3 +406,40 @@ def test_quick_export_limits_and_full_columns(monkeypatch):
     upload("网络设备", {"city":"杭州","ip_address":"10.0.2.1","system name":"srv-fw"})
     assert client.post(url,json={"search":"srv"}).status_code == 413
     assert inv.listing(keyword="srv")["total"] == 101
+
+
+def test_inventory_bot_is_private_and_manual(monkeypatch):
+    from app import inventory_wecom as bot
+    app = FastAPI()
+    app.include_router(m.router)
+    client = TestClient(app)
+    url = "/api/v1/mde/inventory/wecom"
+    key = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=sample-token"
+    sent = []
+    monkeypatch.setattr(bot.notifications,"_send_wecom",lambda p,u:sent.append((p,u)) or True)
+    assert client.get(url).status_code == 401
+    client.headers["Authorization"] = "Bearer " + os.environ["API_TOKEN"]
+    assert not client.get(url).json()["configured"]
+    assert client.post(url+"/test").status_code == 409
+    assert client.put(url,json={"url":"https://example.org/"}).status_code == 422
+    assert client.put(url,json={"url":key}).json()=={"configured":True}
+    assert "sample-token" not in client.get(url).text
+    with m.Session(m.engine) as db:
+        assert "sample-token" not in db.get(bot.AssetBot,1).encrypted
+    upload("CN", server("s01","10.1.2.3",CPU=0,Detail_Purpose="长文本"*600),
+           server("s02","10.1.2.4",Application_Owner="李四"))
+    assert client.post(url+"/preview",json={"search":" "}).status_code==422
+    assert client.post(url+"/preview",json={"search":"missing"}).status_code==404
+    preview=client.post(url+"/preview",json={"search":"10.1.2."}).json()
+    assert preview["total"]==2
+    assert "CPU：0" in preview["text"] and "公网 IP：" not in preview["text"]
+    assert "李四" in preview["text"] and not sent
+    payload={"search":"10.1.2.","preview_id":preview["preview_id"]}
+    assert client.post(url+"/send",json=payload).status_code==200
+    assert len(sent)>1 and all(u==key and len(p["markdown"]["content"].encode())<=4096 for p,u in sent)
+    sent.clear()
+    client.put(url,json={"url":key+"2"})
+    assert client.post(url+"/send",json=payload).status_code==409 and not sent
+    assert client.post(url+"/test").status_code==200 and len(sent)==1
+    assert client.delete(url).json()=={"configured":False}
+    assert client.post(url+"/send",json=payload).status_code==409

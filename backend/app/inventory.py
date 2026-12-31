@@ -1145,3 +1145,8 @@ def quick_export(body: QuickExport):
     response = excel(result["rows"], LABELS)
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+from . import inventory_wecom
+
+router.include_router(inventory_wecom.router)
