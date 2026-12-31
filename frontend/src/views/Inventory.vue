@@ -48,6 +48,7 @@
         <n-button type="primary" @click="search">查询</n-button>
         <n-button @click="reset">重置</n-button>
         <span>共 {{total}} 条</span>
+        <small v-if="assets">按当前 IP 汇总，详情可查看各来源原始记录</small>
       </n-space>
       <n-space v-if="pending" align="center" class="filters">
         <span>已选 {{selected.length}} 条</span>
@@ -58,7 +59,7 @@
         <small>当前 IP 已更新。可暂不处理，同一设备请先确认较早的变更。</small>
       </n-space>
       <n-alert v-if="error" type="error">{{error}}</n-alert>
-      <n-data-table :columns="columns" :data="rows" :row-key="r=>raw?r._rid:r.id"
+      <n-data-table :columns="columns" :data="rows" :row-key="r=>raw?r._rid:assets?r.bucket:r.id"
         v-model:checked-row-keys="selected" :loading="busy" size="small" striped
         :scroll-x="columns.reduce((n,c)=>n+c.width,0)" :max-height="'59vh'"/>
       <n-pagination v-model:page="page" :page-size="size" :item-count="total" show-size-picker
@@ -99,8 +100,8 @@
           <h3>IP 变更历史</h3>
           <p v-if="!detail.ips.length">暂无变更</p>
           <p v-for="(item,i) in detail.ips" :key="i">{{item[0]}} · {{item[1]}} · {{item[2]}} → {{item[3]}} · {{item[4]}}</p>
-          <div v-for="r in detail.rows" :key="r.source+r.stamp">
-            <h3>{{r.source}} · {{r.active?'在册':'已下线'}} · {{r.stamp}}</h3>
+          <div v-for="(r,i) in detail.rows" :key="i">
+            <h3>{{r.source}} · #{{r.asset_id}} · {{r.active?'在册':'已下线'}} · {{r.stamp}}</h3>
             <dl><template v-for="(v,k) in r.raw" :key="k"><dt>{{k}}</dt><dd>{{display(v)}}</dd></template></dl>
           </div>
         </template>
@@ -181,7 +182,7 @@ const columns=computed(()=>{
 async function inspect(r){
   try{
     detailTitle.value=(r.name||'未命名')+' · #'+r.id
-    detail.value=assets.value?(await api.get('/detail/'+r.id)).data:null
+    detail.value=assets.value?(await api.get('/detail/'+r.id,{params:{bucket:r.bucket}})).data:null
     changes.value=JSON.parse(r.changes||'{}')
     show.value=true
   }catch(e){msg.error(err(e))}

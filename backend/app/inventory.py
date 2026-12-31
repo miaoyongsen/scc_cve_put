@@ -428,6 +428,99 @@ def rebuild(con, rules, source=None, stamp=None, changed_ips=()):
     con.executemany("UPDATE inv_asset SET summary=?,searchable=?,stamp=? WHERE id=?", updates)
     con.execute("DELETE FROM inv_asset WHERE NOT EXISTS (SELECT 1 FROM inv_row WHERE aid=inv_asset.id)")
 
+    index_ips(con)
+
+
+def index_ips(con):
+    """Only index current addresses. An asset can appear in two shared IP groups
+    without joining other devices on those different networks to one another."""
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS inv_ip_index(bucket TEXT, aid INTEGER, PRIMARY KEY(bucket,aid))"
+    )
+    con.execute("CREATE INDEX IF NOT EXISTS inv_ip_by_asset ON inv_ip_index(aid)")
+    con.execute("DELETE FROM inv_ip_index")
+    members = {}
+    counts = Counter()
+    for aid, addresses, status in con.execute(
+        "SELECT id,json_extract(summary,'$.ips'),json_extract(summary,'$.status') FROM inv_asset"
+    ):
+        valid = []
+        if status != "下线":
+            for value in (addresses or "").split(", "):
+                if not value:
+                    continue
+                addr = ip_address(value)
+                if (
+                    addr.is_loopback
+                    or addr.is_unspecified
+                    or addr.is_link_local
+                    or addr.is_multicast
+                    or value == "255.255.255.255"
+                ):
+                    continue
+                valid.append(value)
+        members[aid] = valid
+        counts.update(valid)
+
+    def pairs():
+        for aid, ips in members.items():
+            shared = [ip for ip in ips if counts[ip] > 1]
+            for bucket in shared or [f"asset:{aid}"]:
+                yield bucket, aid
+
+    con.executemany("INSERT INTO inv_ip_index VALUES (?,?)", pairs())
+
+
+def merge_members(bucket, records):
+    if len(records) == 1:
+        return dict(records[0], bucket=bucket)
+    # Keep source order deterministic and retain conflicting values, including
+    # multi-valued MDE tags and accounts. The detail view keeps the original pairs.
+    merged = dict(bucket=bucket, id=records[0]["id"], stamp=max(r["stamp"] for r in records))
+    for key in LABELS:
+        if key in merged:
+            continue
+        values = {}
+        for r in records:
+            value = r.get(key)
+            if key == "ips":
+                value = (value or "").split(", ")
+            elif key == "ports":
+                value = (value or "").split(",")
+            for v in value if isinstance(value, list) else [value]:
+                if v is not None and v != "":
+                    values.setdefault(dump(v), v)
+        parts = list(values.values())
+        if key == "sources":
+            merged[key] = parts
+        elif key == "ips":
+            merged[key] = bucket  # Per-source columns retain the full address lists.
+        elif key == "ports":
+            merged[key] = ",".join(parts)
+        elif parts:
+            merged[key] = parts[0] if len(parts) == 1 else ", ".join(map(str, parts))
+    return merged
+
+
+def grouped_rows(con, cursor):
+    while True:
+        buckets = [r[0] for r in cursor.fetchmany(400)]
+        if not buckets:
+            return
+        marks = ",".join("?" for _ in buckets)
+        members = defaultdict(list)
+        for bucket, aid in con.execute(
+            f"SELECT bucket,aid FROM inv_ip_index WHERE bucket IN ({marks}) ORDER BY bucket,aid", buckets
+        ):
+            members[bucket].append(aid)
+        assets = con.execute(
+            f"SELECT id,summary FROM inv_asset WHERE id IN (SELECT aid FROM inv_ip_index WHERE bucket IN ({marks}))",
+            buckets,
+        )
+        rows = {row["id"]: row for row in wide_rows(con, assets)}
+        for bucket in buckets:
+            yield merge_members(bucket, [rows[aid] for aid in members[bucket]])
+
 
 def bootstrap(db):
     con = init(db)
@@ -446,10 +539,10 @@ def bootstrap(db):
 
 def ready(db):
     con = db.connection().connection
-    if not con.execute("SELECT 1 FROM sqlite_master WHERE name='inv_event_clear'").fetchone():
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name='inv_ip_index'").fetchone():
         with mde._asset_write_lock:
             mde._begin_asset_write(db)
-            bootstrap(db)
+            index_ips(bootstrap(db))
             db.commit()
     return db.connection().connection
 
@@ -571,20 +664,30 @@ def meta():
 
 
 @router.get("/detail/{aid}")
-def detail(aid: int):
+def detail(aid: int, bucket: str = ""):
     with Session(mde.engine) as db:
         con = ready(db)
+        if (
+            bucket
+            and not con.execute(
+                "SELECT 1 FROM inv_ip_index WHERE bucket=? AND aid=?", (bucket, aid)
+            ).fetchone()
+        ):
+            raise HTTPException(409, "资产关联已更新，请刷新列表")
+        match = "aid IN (SELECT aid FROM inv_ip_index WHERE bucket=?)" if bucket else "aid=?"
+        params = (bucket or aid,)
         rows = [
-            dict(source=s, active=bool(a), stamp=t, raw=json.loads(v))
-            for s, a, t, v in con.execute(
-                "SELECT source,active,stamp,raw FROM inv_row WHERE aid=?", (aid,)
+            dict(source=s, active=bool(a), stamp=t, raw=json.loads(v), asset_id=member)
+            for s, a, t, v, member in con.execute(
+                "SELECT source,active,stamp,raw,aid FROM inv_row WHERE " + match + " ORDER BY aid,id",
+                params,
             )
         ]
         ips = list(
             con.execute(
                 """SELECT e.stamp,e.source,before_ip,after_ip,decision FROM inv_event e
-            JOIN inv_row r ON e.rid=r.id WHERE aid=? AND kind='IP变更' ORDER BY e.id DESC""",
-                (aid,),
+            JOIN inv_row r ON e.rid=r.id WHERE """ + match + " AND kind='IP变更' ORDER BY e.id DESC",
+                params,
             )
         )
         return {"rows": rows, "ips": ips}
@@ -756,7 +859,7 @@ def listing(
 
     keyword = keyword.strip().lower()
     if view == "assets":
-        table, fields = "inv_asset", "id,summary"
+        table, fields = "inv_ip_index", "bucket"
         if keyword:
             add(
                 """(instr(searchable,?) OR cast(id AS TEXT)=? OR id IN (
@@ -802,18 +905,45 @@ def listing(
             )
     else:
         raise HTTPException(422, "无效列表")
+    if view == "assets":
+        # Match within a group before paging. A filter on one member must not
+        # remove fields contributed by the other sources.
+        where = ["1"] + [
+            "bucket IN (SELECT bucket FROM inv_ip_index WHERE aid IN (SELECT id FROM inv_asset WHERE "
+            + condition
+            + "))"
+            for condition in where[1:]
+        ]
+        if keyword:
+            try:
+                address = str(ip_address(keyword))
+            except ValueError:
+                pass
+            else:
+                # Avoid returning every shared address of a multi-homed member
+                # for an exact lookup. Unrelated historical hits remain searchable.
+                add("""(bucket=? OR bucket NOT IN (
+                    SELECT other.bucket FROM inv_ip_index other JOIN inv_ip_index hit
+                    ON hit.aid=other.aid WHERE hit.bucket=?
+                ))""", address, address)
     query = " FROM " + table + " WHERE " + " AND ".join(where)
     with Session(mde.engine) as db:
         con = ready(db)
-        total = con.execute("SELECT count(*)" + query, args).fetchone()[0]
-        query += " ORDER BY id DESC"
+        if view == "assets":
+            if not con.in_transaction:
+                con.execute("BEGIN")
+            total = con.execute("SELECT count(DISTINCT bucket)" + query, args).fetchone()[0]
+            query += " GROUP BY bucket ORDER BY max(aid) DESC, bucket"
+        else:
+            total = con.execute("SELECT count(*)" + query, args).fetchone()[0]
+            query += " ORDER BY id DESC"
         if not export:
             size = max(1, min(500, size))
             query += " LIMIT ? OFFSET ?"
             args.extend([size, max(0, page - 1) * size])
         cur = con.execute("SELECT " + fields + query, args)
         if view == "assets":
-            rows = wide_rows(con, cur)
+            rows = grouped_rows(con, cur)
             if export:
                 keys = visible.split(",") if visible else list(LABELS)
                 if not all(k in LABELS for k in keys):

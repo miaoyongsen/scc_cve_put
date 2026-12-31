@@ -207,7 +207,9 @@ def test_clear_events_keeps_inventory_ip_and_pending():
     client.app.include_router(m.router)
     url = "/api/v1/mde/inventory/events/clear"
     assert client.post(url).status_code == 401
-    assert client.post(url, headers={"Authorization": "Bearer " + os.environ["API_TOKEN"]}).json() == {"count": total}
+    assert client.post(url, headers={"Authorization": "Bearer " + os.environ["API_TOKEN"]}).json() == {
+        "count": total
+    }
     assert inv.listing(view="events")["total"] == 0
     assert inv.listing(view="events", keyword="srv")["total"] == 0
     assert inv.clear_events()["count"] == 0
@@ -219,14 +221,33 @@ def test_clear_events_keeps_inventory_ip_and_pending():
     assert inv.listing(keyword="10.1.2.1")["rows"][0]["dr"] == "灾备中"
 
 
-@pytest.mark.parametrize("source,encoding,header,line,keyword", [
-    ("CN","utf-8-sig","CSP,Location,Instance_Name,Private_IP,Project,Function_Group,state",
-     'AWS,北京,S01,10.0.0.1,"财务,研发",CN,running',"财务,研发"),
-    ("Global","utf-8","CSP,Location,Instance_Name,Private_IP,Project,Function_Group,state,SID",
-     'AWS,HK,S02,10.0.0.2,"第一行\n第二行",SCCHK,running,0012',"0012"),
-    ("网络设备","gbk","city;ip_address;system name","杭州;10.0.0.3;FW01","杭州"),
-    ("FQDN","utf-16","region\tteam\towner\tfqdn/ip\tport1","CN\tCAS\t张三\texample.org\t443","张三"),
-])
+@pytest.mark.parametrize(
+    "source,encoding,header,line,keyword",
+    [
+        (
+            "CN",
+            "utf-8-sig",
+            "CSP,Location,Instance_Name,Private_IP,Project,Function_Group,state",
+            'AWS,北京,S01,10.0.0.1,"财务,研发",CN,running',
+            "财务,研发",
+        ),
+        (
+            "Global",
+            "utf-8",
+            "CSP,Location,Instance_Name,Private_IP,Project,Function_Group,state,SID",
+            'AWS,HK,S02,10.0.0.2,"第一行\n第二行",SCCHK,running,0012',
+            "0012",
+        ),
+        ("网络设备", "gbk", "city;ip_address;system name", "杭州;10.0.0.3;FW01", "杭州"),
+        (
+            "FQDN",
+            "utf-16",
+            "region\tteam\towner\tfqdn/ip\tport1",
+            "CN\tCAS\t张三\texample.org\t443",
+            "张三",
+        ),
+    ],
+)
 def test_csv_upload(source, encoding, header, line, keyword):
     app = FastAPI()
     app.include_router(m.router)
@@ -242,11 +263,72 @@ def test_csv_upload(source, encoding, header, line, keyword):
 
 
 def test_csv_validation_before_snapshot_replacement():
-    upload("网络设备", {"city":"杭州","ip_address":"10.0.0.1","system name":"fw01"})
+    upload("网络设备", {"city": "杭州", "ip_address": "10.0.0.1", "system name": "fw01"})
     header = b"city,ip_address,system name\n"
-    for bad in (b"", b"wrong,header\nA,B", header, header+b"HZ,10.0.0.2,fw02\nHZ,10.0.0.3",
-                header+b'HZ,10.0.0.2,"unclosed'):
+    for bad in (
+        b"",
+        b"wrong,header\nA,B",
+        header,
+        header + b"HZ,10.0.0.2,fw02\nHZ,10.0.0.3",
+        header + b'HZ,10.0.0.2,"unclosed',
+    ):
         with pytest.raises(HTTPException):
-            inv.upload("网络设备", inv.UploadFile(BytesIO(bad),filename="bad.csv"))
+            inv.upload("网络设备", inv.UploadFile(BytesIO(bad), filename="bad.csv"))
     assert inv.listing()["rows"][0]["status"] == "在线"
     assert inv.listing()["total"] == 1
+
+
+def test_shared_ip_merges_all_sources_before_filter_page_and_export(monkeypatch):
+    ip = "10.3.0.8"
+    refresh(monkeypatch, ip)
+    upload("CN", server("c01", ip, Application_Owner="张三", CPU=4))
+    upload("Global", server("g01", ip, Application_Owner="李四", SID="123"))
+    upload("网络设备", {"city": "杭州", "ip_address": ip, "system name": "FW01"})
+    upload(
+        "FQDN",
+        {"fqdn/ip": ip, "port1": 443, "owner": "王五"},
+        {"fqdn/ip": ip, "port1": 80, "owner": "王五"},
+    )
+    filters = json.dumps(dict(sources=["MDE"], owner="张三"))
+    result = inv.listing(size=1, keyword="FW01", filters=filters)
+    assert result["total"] == inv.listing()["total"] == 1
+    row = result["rows"][0]
+    assert set(row["sources"]) == set(inv.SOURCES)
+    assert row["ips"] == ip and row["ports"] == "443,80"
+    assert row["cloud_CPU"] == "4" and row["cloud_SID"] == "123"
+    assert row["net_city"] == "杭州" and row["mde_DeviceId"] == "1"
+    assert row["owner"] == "张三, 李四, 王五"
+    assert len(inv.detail(row["id"], row["bucket"])["rows"]) == 6
+    assert inv.listing(view="raw", source="FQDN")["total"] == 2
+    xlsx = inv.listing(export=True, visible="ips,net_city,cloud_SID", filters=filters)
+    assert list(load_workbook(BytesIO(xlsx.body)).active.values)[1:] == [(ip, "杭州", "123")]
+    upload("CN", server("c01", "10.3.0.9"))
+    assert inv.listing()["total"] == 2
+    assert inv.meta()["pending"] == 1
+    assert inv.listing(keyword="FW01")["rows"][0]["owner"] == "李四, 王五"
+
+
+def test_shared_ip_no_transitive_merge_and_upgrade(monkeypatch):
+    m.save_asset_config(m.AssetQueryConfigIn(query="DeviceInfo"))
+    monkeypatch.setattr(
+        m,
+        "_hunting_query",
+        lambda q: dict(
+            schema=[dict(name=k) for k in m.ASSET_FIELDS],
+            rows=[dict(DeviceName="router", DeviceId="1", IPAddresses=["10.1.2.3", "10.1.2.4"])],
+        ),
+    )
+    m.refresh_assets()
+    upload("CN", server("alpha", "10.1.2.3"), server("beta", "10.1.2.4"), server("empty", ""))
+    upload("FQDN", {"fqdn/ip": "test.org", "port1": 443})
+    with m.engine.begin() as con:
+        con.exec_driver_sql("DROP TABLE inv_ip_index")
+    result = inv.listing()
+    assert result["total"] == 4
+    groups = {r["bucket"]: r for r in result["rows"]}
+    assert len(groups) == 4
+    assert inv.listing(keyword="10.1.2.3")["total"] == 1
+    assert groups["10.1.2.3"]["ips"] == "10.1.2.3"
+    assert "beta" not in groups["10.1.2.3"]["name"]
+    assert "alpha" not in groups["10.1.2.4"]["name"]
+    assert len(inv.listing(size=1, page=4)["rows"]) == 1
